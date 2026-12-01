@@ -1,0 +1,305 @@
+<!doctype html>
+<!-- PROTOTYPE (wayfinder ticket #14, How the bell gets new Notifications). Throwaway. Open by double-click. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Bell Prototype</title>
+<style>
+  :root { --bg:#f7f7f8; --card:#fff; --ink:#18181b; --muted:#71717a; --line:#e4e4e7; --accent:#2563eb; --warn:#b45309; --ok:#15803d; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0 0 8px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  p { margin: 0 0 8px; }
+  .intro { color: var(--muted); max-width: 760px; }
+  section { margin-top: 24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .tabs { display:grid; grid-template-columns: repeat(auto-fit, minmax(300px,1fr)); gap:16px; }
+  .browser { border:1px solid var(--line); border-radius:10px; background:var(--card); overflow:hidden; transition: opacity .2s; }
+  .browser.hidden { opacity:.45; }
+  .chrome { display:flex; justify-content:space-between; align-items:center; padding:6px 10px; background:#f4f4f5; border-bottom:1px solid var(--line); font-size:13px; color:var(--muted); }
+  .sidebarhead { display:flex; align-items:center; justify-content:space-between; padding:14px 16px; border-bottom:1px solid var(--line); }
+  .logo { font-weight:700; }
+  .bell { position:relative; width:32px; height:32px; display:grid; place-items:center; border-radius:8px; }
+  .bell svg { width:20px; height:20px; }
+  .badge { position:absolute; top:-2px; right:-4px; background:var(--accent); color:#fff; font-size:11px; font-weight:700; border-radius:999px; min-width:18px; height:18px; padding:0 5px; display:grid; place-items:center; }
+  .wiggle svg { animation: wiggle .6s ease-in-out; transform-origin: top center; }
+  @keyframes wiggle { 0%,100%{transform:rotate(0)} 20%{transform:rotate(16deg)} 40%{transform:rotate(-14deg)} 60%{transform:rotate(9deg)} 80%{transform:rotate(-5deg)} }
+  .facts { padding:12px 16px; font-size:13px; display:grid; grid-template-columns: auto 1fr; gap:2px 12px; }
+  .facts dt { color:var(--muted); }
+  .facts dd { margin:0; }
+  .pill { display:inline-block; font-size:12px; padding:1px 8px; border-radius:999px; border:1px solid currentColor; }
+  .live { color:var(--ok); } .closed { color:var(--muted); } .down { color:var(--warn); }
+  .stale { color:var(--warn); font-weight:600; }
+  .actions { display:flex; flex-wrap:wrap; gap:6px; padding:0 16px 14px; }
+  button { font:inherit; font-size:13px; padding:6px 10px; border-radius:7px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.4; cursor:default; }
+  .server { display:flex; flex-wrap:wrap; gap:24px; align-items:center; }
+  .big { font-size:22px; font-weight:700; }
+  .changed { margin-top:12px; padding:10px 12px; border-left:3px solid var(--accent); background:#eff6ff; font-size:14px; }
+  .changed ul { margin:4px 0 0; padding-left:18px; }
+  .scen-tabs { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+  .scen-tabs button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .steps { display:flex; flex-direction:column; gap:6px; margin-top:10px; }
+  .steps button { text-align:left; }
+  .steps button.done { color:var(--muted); text-decoration: line-through; }
+  .watch { color:var(--warn); }
+  .log { font:12px/1.6 ui-monospace, monospace; max-height:180px; overflow:auto; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Live bell: when does the count change, and when does it wiggle?</h1>
+  <p class="intro">
+    The decision: each <b>visible</b> Cadence tab holds a live stream that only carries the Student's
+    <b>unread count</b>. The server sends the count whenever it changes and every time a tab connects.
+    A hidden tab closes its stream and reopens it when it's shown again. The bell <b>wiggles only when the
+    count goes up</b> compared with the last count that tab saw. Never on page load, never when it drops.
+    Below are two tabs one Student has open. Poke at it and look for moments that feel wrong.
+  </p>
+
+  <section>
+    <h2>Server</h2>
+    <div class="card server" id="server"></div>
+    <div class="changed" id="changed" hidden></div>
+  </section>
+
+  <section>
+    <h2>The Student's tabs</h2>
+    <div class="tabs" id="tabs"></div>
+  </section>
+
+  <section>
+    <h2>Something happens</h2>
+    <div class="card">
+      <div class="actions" style="padding:0">
+        <button data-act="reply">Someone replies to the Student's comment</button>
+        <button data-act="lessons">New lessons published in a course they're in</button>
+        <button data-act="readOnPhone">Student reads everything on their phone</button>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Guided walkthroughs</h2>
+    <div class="card">
+      <div class="scen-tabs" id="scen-tabs"></div>
+      <div id="scen-body"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Stream log</h2>
+    <div class="card log" id="log"></div>
+  </section>
+</main>
+
+<script>
+// ---- Pure model: no DOM. Liftable. ----
+const BellModel = (() => {
+  function initial() {
+    return {
+      unread: 3,
+      nextId: 1,
+      tabs: [makeTab("t1", "Lesson page"), makeTab("t2", "Dashboard")].map(t => connect(t, 3).tab),
+    };
+  }
+  function makeTab(id, name) {
+    // lastSeen null = fresh page, nothing seen yet
+    return { id, name, visible: true, stream: "closed", shown: null, lastSeen: null, wiggles: 0, justWiggled: false };
+  }
+  // A tab receives { unread: n } from the stream.
+  function receive(tab, n) {
+    const rose = tab.lastSeen !== null && n > tab.lastSeen;
+    return {
+      tab: { ...tab, shown: n, lastSeen: n, wiggles: tab.wiggles + (rose ? 1 : 0), justWiggled: rose },
+      note: `${tab.name} got { unread: ${n} }` + (rose ? " -> count rose, bell wiggles" : tab.lastSeen === null ? " -> first count on this page, no wiggle" : n < tab.lastSeen ? " -> count dropped, no wiggle" : " -> same count, no wiggle"),
+    };
+  }
+  function connect(tab, n) {
+    return receive({ ...tab, stream: "live" }, n);
+  }
+  function broadcast(state, notes) {
+    const tabs = state.tabs.map(t => {
+      if (t.stream !== "live") return { ...t, justWiggled: false };
+      const r = receive(t, state.unread); notes.push(r.note); return r.tab;
+    });
+    return { ...state, tabs };
+  }
+  function mapTab(state, id, f) {
+    return { ...state, tabs: state.tabs.map(t => (t.id === id ? f(t) : { ...t, justWiggled: false })) };
+  }
+
+  function reduce(state, action) {
+    const notes = [];
+    let s = { ...state, tabs: state.tabs.map(t => ({ ...t, justWiggled: false })) };
+    switch (action.type) {
+      case "reply":
+        s.unread += 1; notes.push("Server: a reply Notification is saved, unread is now " + s.unread);
+        s = broadcast(s, notes); break;
+      case "lessons":
+        s.unread += 1; notes.push("Server: a new-lessons Notification is saved, unread is now " + s.unread);
+        s = broadcast(s, notes); break;
+      case "readOnPhone":
+        s.unread = 0; notes.push("Server: everything marked read from another device, unread is now 0");
+        s = broadcast(s, notes); break;
+      case "markAllRead":
+        s.unread = 0; notes.push(`Server: Mark all read clicked in ${tabName(s, action.tab)}, unread is now 0`);
+        s = broadcast(s, notes); break;
+      case "openOne":
+        if (s.unread === 0) { notes.push("Nothing unread to open"); break; }
+        s.unread -= 1; notes.push(`Server: one Notification opened in ${tabName(s, action.tab)}, unread is now ${s.unread}`);
+        s = broadcast(s, notes); break;
+      case "hide":
+        s = mapTab(s, action.tab, t => ({ ...t, visible: false, stream: "closed" }));
+        notes.push(`${tabName(s, action.tab)} hidden: stream closed`); break;
+      case "show": {
+        let note;
+        s = mapTab(s, action.tab, t => { const r = connect({ ...t, visible: true }, s.unread); note = r.note; return r.tab; });
+        notes.push(`${tabName(s, action.tab)} visible again: stream reopened`, note); break;
+      }
+      case "drop":
+        s = mapTab(s, action.tab, t => ({ ...t, stream: "down" }));
+        notes.push(`${tabName(s, action.tab)} lost its connection (wifi blip)`); break;
+      case "reconnect": {
+        let note;
+        s = mapTab(s, action.tab, t => { const r = connect(t, s.unread); note = r.note; return r.tab; });
+        notes.push(`${tabName(s, action.tab)} reconnected`, note); break;
+      }
+      case "reload": {
+        let note;
+        s = mapTab(s, action.tab, t => { const r = connect({ ...makeTab(t.id, t.name), wiggles: t.wiggles }, s.unread); note = r.note; return r.tab; });
+        notes.push(`${tabName(s, action.tab)} navigated to a new page`, note); break;
+      }
+    }
+    return { state: s, notes };
+  }
+  function tabName(s, id) { return s.tabs.find(t => t.id === id).name; }
+  function openStreams(s) { return s.tabs.filter(t => t.stream === "live").length; }
+  return { initial, reduce, openStreams };
+})();
+
+// ---- Page shell ----
+let state = BellModel.initial();
+const logLines = [];
+const BELL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>';
+
+function dispatch(action, quiet) {
+  const r = BellModel.reduce(state, action);
+  state = r.state;
+  logLines.unshift(...r.notes.slice().reverse());
+  render(quiet ? null : r.notes);
+}
+
+function badge(n) { return n ? `<span class="badge">${n > 9 ? "9+" : n}</span>` : ""; }
+
+function render(notes) {
+  document.getElementById("server").innerHTML = `
+    <div><div class="big">${state.unread}</div>unread Notifications (the truth)</div>
+    <div><div class="big">${BellModel.openStreams(state)}</div>open streams for this Student</div>`;
+
+  const ch = document.getElementById("changed");
+  if (notes && notes.length) { ch.hidden = false; ch.innerHTML = "<b>What just happened</b><ul>" + notes.map(n => `<li>${n}</li>`).join("") + "</ul>"; }
+  else ch.hidden = true;
+
+  document.getElementById("tabs").innerHTML = state.tabs.map(t => {
+    const pill = t.stream === "live" ? '<span class="pill live">stream live</span>'
+      : t.stream === "down" ? '<span class="pill down">connection lost</span>'
+      : '<span class="pill closed">stream closed</span>';
+    const stale = t.shown !== state.unread;
+    return `
+    <div class="browser ${t.visible ? "" : "hidden"}">
+      <div class="chrome"><span>${t.name}${t.visible ? "" : " (hidden)"}</span>${pill}</div>
+      <div class="sidebarhead"><span class="logo">Cadence</span>
+        <span class="bell ${t.justWiggled ? "wiggle" : ""}">${BELL}${badge(t.shown)}</span></div>
+      <dl class="facts">
+        <dt>Bell shows</dt><dd>${t.shown ?? "-"} ${stale ? '<span class="stale">(out of date)</span>' : ""}</dd>
+        <dt>Last count seen</dt><dd>${t.lastSeen ?? "none yet"}</dd>
+        <dt>Wiggles so far</dt><dd>${t.wiggles}</dd>
+      </dl>
+      <div class="actions">
+        ${t.visible
+          ? `<button data-act="hide" data-tab="${t.id}">Switch away (hide tab)</button>`
+          : `<button class="primary" data-act="show" data-tab="${t.id}">Come back to this tab</button>`}
+        ${t.stream === "down"
+          ? `<button class="primary" data-act="reconnect" data-tab="${t.id}">Connection comes back</button>`
+          : `<button data-act="drop" data-tab="${t.id}" ${t.stream !== "live" ? "disabled" : ""}>Wifi blip</button>`}
+        <button data-act="reload" data-tab="${t.id}" ${t.visible ? "" : "disabled"}>Go to another page</button>
+        <button data-act="openOne" data-tab="${t.id}" ${t.visible ? "" : "disabled"}>Open one Notification</button>
+        <button data-act="markAllRead" data-tab="${t.id}" ${t.visible ? "" : "disabled"}>Mark all read</button>
+      </div>
+    </div>`;
+  }).join("");
+
+  document.getElementById("log").innerHTML = logLines.slice(0, 80).map(l => `<div>${l}</div>`).join("");
+  renderScenario();
+}
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("button[data-act]");
+  if (b) dispatch({ type: b.dataset.act, tab: b.dataset.tab });
+});
+
+// ---- Walkthroughs ----
+const SCENARIOS = [
+  { title: "Reply while watching",
+    desc: "The Student is watching a lesson. A reply to their comment comes in. Watch: the Lesson page bell wiggles and counts up right away, and so does the Dashboard tab.",
+    steps: [["Someone replies to the Student's comment", { type: "reply" }]] },
+  { title: "Read in one tab",
+    desc: "The Student clicks Mark all read on the Dashboard. Watch: the Lesson page count drops to nothing on its own, with no wiggle.",
+    steps: [["Mark all read on the Dashboard", { type: "markAllRead", tab: "t2" }]] },
+  { title: "Back from another app",
+    desc: "The Student switches away from the Lesson page. Two Notifications arrive while it's hidden. Watch: its stream is closed and its count goes out of date. When they come back, the stream reopens, the count catches up, and the bell wiggles once.",
+    steps: [["Switch away from the Lesson page", { type: "hide", tab: "t1" }],
+            ["Someone replies", { type: "reply" }],
+            ["New lessons are published", { type: "lessons" }],
+            ["Come back to the Lesson page", { type: "show", tab: "t1" }]] },
+  { title: "New page, no wiggle",
+    desc: "A reply arrives, then the Student goes to another page. Watch: the new page shows the count but doesn't wiggle, because it's the first count that page has seen.",
+    steps: [["Someone replies", { type: "reply" }],
+            ["Go to another page in the Lesson tab", { type: "reload", tab: "t1" }]] },
+  { title: "Hidden: read, then new",
+    desc: "The tricky one. The Lesson page is hidden with 3 unread. The Student reads everything on their phone, then 1 new reply arrives. When they come back, the count goes from 3 to 1. Watch: no wiggle, even though something new did arrive, because a count-only stream can't tell \"went down then up\" from \"went down\". Is that OK?",
+    steps: [["Switch away from the Lesson page", { type: "hide", tab: "t1" }],
+            ["Student reads everything on their phone", { type: "readOnPhone" }],
+            ["Someone replies", { type: "reply" }],
+            ["Come back to the Lesson page", { type: "show", tab: "t1" }]] },
+  { title: "Wifi blip",
+    desc: "The Lesson page loses its connection while still visible. A reply arrives during the gap. Watch: the count is out of date until the connection comes back, then it catches up with a wiggle.",
+    steps: [["Wifi blip on the Lesson page", { type: "drop", tab: "t1" }],
+            ["Someone replies", { type: "reply" }],
+            ["Connection comes back", { type: "reconnect", tab: "t1" }]] },
+];
+let scen = 0, stepAt = 0;
+
+function startScenario(i) {
+  scen = i; stepAt = 0;
+  state = BellModel.initial(); logLines.length = 0; logLines.push("Reset: 3 unread, both tabs open and live");
+  render(null);
+}
+function renderScenario() {
+  const s = SCENARIOS[scen];
+  document.getElementById("scen-tabs").innerHTML = SCENARIOS.map((x, i) =>
+    `<button class="${i === scen ? "on" : ""}" data-scen="${i}">${x.title}</button>`).join("");
+  document.getElementById("scen-body").innerHTML = `
+    <p>${s.desc.replace("Is that OK?", '<b class="watch">Is that OK?</b>')}</p>
+    <div class="steps">${s.steps.map(([label], i) =>
+      `<button data-step="${i}" class="${i < stepAt ? "done" : ""}" ${i !== stepAt ? "disabled" : ""}>${i + 1}. ${label}</button>`).join("")}
+      ${stepAt >= s.steps.length ? '<p style="margin-top:6px;color:var(--muted)">Done. Pick another, or click its tab again to restart.</p>' : ""}
+    </div>`;
+}
+document.addEventListener("click", e => {
+  const t = e.target.closest("button[data-scen]");
+  if (t) return startScenario(+t.dataset.scen);
+  const st = e.target.closest("button[data-step]");
+  if (st) { const s = SCENARIOS[scen]; const a = s.steps[stepAt][1]; stepAt++; dispatch(a); }
+});
+
+startScenario(0);
+</script>
+</body>
+</html>
