@@ -200,3 +200,17 @@ export async function requireInstructorOrAdmin(request: Request) {
 
   return { userId, user, isAdmin: user.role === UserRole.Admin };
 }
+
+/**
+ * Throws unless the user is a Student. Returns their user id.
+ */
+export async function requireStudent(request: Request): Promise<number> {
+  const userId = await requireUserId(request);
+  const user = getUserById(userId);
+
+  if (!user || user.role !== UserRole.Student) {
+    throw data("Only students can access this page.", { status: 403 });
+  }
+
+  return userId;
+}
