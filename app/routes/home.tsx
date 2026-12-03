@@ -22,6 +22,7 @@ import { CourseImage } from "~/components/course-image";
 import { DevUI } from "~/components/dev-ui";
 import { getCurrentUserId, getDevCountry } from "~/lib/session";
 import { getCountryTierInfo, COUNTRIES } from "~/lib/ppp";
+import { viewAllLabel } from "~/lib/utils";
 import { eq, like, and, or, sql } from "drizzle-orm";
 import { db } from "~/db";
 import { courses, categories, users, modules, lessons } from "~/db/schema";
@@ -295,7 +296,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
             </div>
             <Button asChild variant="outline">
               <Link to="/courses">
-                View all
+                {viewAllLabel(totalCourses)}
                 <ArrowRight className="ml-2 size-4" />
               </Link>
             </Button>
