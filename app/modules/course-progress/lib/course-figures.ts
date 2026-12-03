@@ -83,8 +83,12 @@ function getSecondsWatched(
   if (lessonIds.length === 0) return 0;
 
   return db
-    .select({ furthest: max(videoWatchEvents.positionSeconds) })
+    .select({
+      furthest: max(videoWatchEvents.positionSeconds),
+      lengthMinutes: lessons.durationMinutes,
+    })
     .from(videoWatchEvents)
+    .innerJoin(lessons, eq(videoWatchEvents.lessonId, lessons.id))
     .where(
       and(
         eq(videoWatchEvents.userId, studentId),
@@ -93,7 +97,16 @@ function getSecondsWatched(
     )
     .groupBy(videoWatchEvents.lessonId)
     .all()
-    .reduce((total, { furthest }) => total + (furthest ?? 0), 0);
+    .reduce(
+      (total, { furthest, lengthMinutes }) =>
+        total + capAtLength(furthest ?? 0, lengthMinutes),
+      0
+    );
+}
+
+// Capped on read so every raw watch event stays as evidence (docs/adr/0001).
+function capAtLength(seconds: number, lengthMinutes: number | null) {
+  return lengthMinutes ? Math.min(seconds, lengthMinutes * 60) : seconds;
 }
 
 export function getCourseFigures(

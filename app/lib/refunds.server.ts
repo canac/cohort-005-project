@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { alias } from "drizzle-orm/sqlite-core";
 import * as schema from "~/db/schema";
@@ -6,18 +6,14 @@ import {
   coupons,
   courses,
   enrollments,
-  lessonProgress,
-  lessons,
-  modules,
   purchases,
   refunds,
   users,
-  videoWatchEvents,
-  LessonProgressStatus,
   RefundStatus,
   UserRole,
 } from "~/db/schema";
 import { formatPrice } from "~/lib/utils";
+import { createCourseProgress } from "~/modules/course-progress/index.server";
 import {
   sendSafely,
   toNotificationPerson,
@@ -122,58 +118,6 @@ export function getSeatAvailability(
 
 // ─── Figures and rules ───
 
-function getLessonIds(db: Queryable, courseId: number): number[] {
-  return db
-    .select({ id: lessons.id })
-    .from(lessons)
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .where(eq(modules.courseId, courseId))
-    .all()
-    .map((row) => row.id);
-}
-
-function getCompletedLessonCount(
-  db: Queryable,
-  userId: number,
-  lessonIds: number[]
-) {
-  if (lessonIds.length === 0) return 0;
-
-  const result = db
-    .select({ count: sql<number>`count(*)` })
-    .from(lessonProgress)
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        eq(lessonProgress.status, LessonProgressStatus.Completed),
-        inArray(lessonProgress.lessonId, lessonIds)
-      )
-    )
-    .get();
-
-  return result?.count ?? 0;
-}
-
-function getSecondsWatched(db: Queryable, userId: number, lessonIds: number[]) {
-  if (lessonIds.length === 0) return 0;
-
-  const furthestPerLesson = db
-    .select({
-      furthest: sql<number>`max(${videoWatchEvents.positionSeconds})`,
-    })
-    .from(videoWatchEvents)
-    .where(
-      and(
-        eq(videoWatchEvents.userId, userId),
-        inArray(videoWatchEvents.lessonId, lessonIds)
-      )
-    )
-    .groupBy(videoWatchEvents.lessonId)
-    .all();
-
-  return furthestPerLesson.reduce((total, row) => total + row.furthest, 0);
-}
-
 /**
  * How far the buyer has got with what they bought. For an Individual Purchase
  * that is their own progress. A Team Licence gives its buyer nothing to watch,
@@ -203,12 +147,15 @@ function getRefundFigures(db: Queryable, purchase: Purchase): RefundFigures {
     };
   }
 
-  const lessonIds = getLessonIds(db, purchase.courseId);
+  const figures = createCourseProgress(db).getCourseFigures(
+    purchase.userId,
+    purchase.courseId
+  );
   return {
     kind: "individual_purchase",
-    lessonsCompleted: getCompletedLessonCount(db, purchase.userId, lessonIds),
-    lessonCount: lessonIds.length,
-    secondsWatched: getSecondsWatched(db, purchase.userId, lessonIds),
+    lessonsCompleted: figures.completedLessons,
+    lessonCount: figures.totalLessons,
+    secondsWatched: figures.secondsWatched,
   };
 }
 

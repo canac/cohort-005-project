@@ -233,6 +233,35 @@ describe("getCourseFigures", () => {
     expect(figures.secondsWatched).toBe(390);
   });
 
+  it("counts each lesson's Watched only up to its length", () => {
+    const module = addModule(course.id, 1);
+    const fiveMinutes = addLesson(module.id, 1, 5);
+    const tenMinutes = addLesson(module.id, 2, 10);
+    enroll(student.id, course.id);
+    watch(student.id, fiveMinutes.id, 99999);
+    watch(student.id, tenMinutes.id, 200);
+
+    const figures = createCourseProgress(db).getCourseFigures(
+      student.id,
+      course.id
+    );
+
+    expect(figures.secondsWatched).toBe(300 + 200);
+  });
+
+  it("leaves Watched uncapped for a lesson with no length", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1, null);
+    enroll(student.id, course.id);
+    watch(student.id, lesson.id, 99999);
+
+    const figures = createCourseProgress(db).getCourseFigures(
+      student.id,
+      course.id
+    );
+
+    expect(figures.secondsWatched).toBe(99999);
+  });
+
   it("still returns a Lapsed Student's figures after their Enrollment ends", () => {
     const module = addModule(course.id, 1);
     const intro = addLesson(module.id, 1);

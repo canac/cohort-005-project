@@ -14,6 +14,7 @@ import {
   listTeamLicences,
   raiseRefundRequest,
 } from "./refunds.server";
+import { createCourseProgress } from "~/modules/course-progress/index.server";
 import { isBookmarked, toggleBookmark } from "./bookmarks.server";
 import { getNote, saveNote } from "./notes.server";
 import {
@@ -70,6 +71,19 @@ function addStudent(name: string) {
       email: `${name.toLowerCase()}@example.com`,
       role: UserRole.Student,
     })
+    .returning()
+    .get();
+}
+
+function addLesson(durationMinutes: number) {
+  const module = db
+    .insert(schema.modules)
+    .values({ courseId: base.course.id, title: "Extras", position: 2 })
+    .returning()
+    .get();
+  return db
+    .insert(schema.lessons)
+    .values({ moduleId: module.id, title: "Timed lesson", position: 1, durationMinutes })
     .returning()
     .get();
 }
@@ -230,6 +244,19 @@ describe("raising a Refund Request", () => {
     expect(checkRefundRequest(db, purchase.id, base.user.id, NOW)).toMatchObject(
       { ok: false, status: 403 }
     );
+  });
+
+  it("lets a buyer whose watch position ran past a lesson's length stay under the Watch Limit", () => {
+    const purchase = buyForSelf(base.user.id);
+    const tenMinutes = addLesson(10);
+    createCourseProgress(db).recordWatch(
+      base.user.id,
+      tenMinutes.id,
+      { eventType: "progress", positionSeconds: 7200 },
+      NOW
+    );
+
+    expect(checkRefundRequest(db, purchase.id, base.user.id, NOW).ok).toBe(true);
   });
 
   it("refuses a Team Licence with a Claimed Seat", () => {
