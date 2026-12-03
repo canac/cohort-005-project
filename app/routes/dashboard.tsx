@@ -1,15 +1,9 @@
 import { Link } from "react-router";
 import type { Route } from "./+types/dashboard";
 import { db } from "~/db";
-import {
-  enrollments,
-  courses,
-  modules,
-  lessons,
-  lessonProgress,
-  LessonProgressStatus,
-} from "~/db/schema";
-import { eq, and, or, sql } from "drizzle-orm";
+import { enrollments, courses } from "~/db/schema";
+import { eq } from "drizzle-orm";
+import { courseProgress } from "~/modules/course-progress/index.server";
 import { getCurrentUserId } from "~/lib/session";
 import { Card, CardContent, CardFooter, CardHeader } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
@@ -36,151 +30,6 @@ function getUserEnrolledCourses(userId: number) {
     .all();
 }
 
-function getCourseLessonIds(courseId: number): number[] {
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  if (courseModules.length === 0) return [];
-
-  const courseLessons = db
-    .select({ id: lessons.id })
-    .from(lessons)
-    .where(or(...courseModules.map((m) => eq(lessons.moduleId, m.id)))!)
-    .all();
-
-  return courseLessons.map((l) => l.id);
-}
-
-function getLessonProgress(userId: number, lessonId: number) {
-  return db
-    .select()
-    .from(lessonProgress)
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        eq(lessonProgress.lessonId, lessonId)
-      )
-    )
-    .get();
-}
-
-function calculateProgress(
-  userId: number,
-  courseId: number,
-  weightByDuration: boolean
-) {
-  const lessonIds = getCourseLessonIds(courseId);
-
-  if (lessonIds.length === 0) return 0;
-
-  if (weightByDuration) {
-    const courseLessons = db
-      .select({
-        id: lessons.id,
-        durationMinutes: lessons.durationMinutes,
-      })
-      .from(lessons)
-      .where(or(...lessonIds.map((id) => eq(lessons.id, id)))!)
-      .all();
-
-    const totalDuration = courseLessons.reduce(
-      (sum, l) => sum + (l.durationMinutes ?? 1),
-      0
-    );
-
-    if (totalDuration === 0) return 0;
-
-    const completed = db
-      .select()
-      .from(lessonProgress)
-      .where(
-        and(
-          eq(lessonProgress.userId, userId),
-          eq(lessonProgress.status, LessonProgressStatus.Completed),
-          or(...lessonIds.map((id) => eq(lessonProgress.lessonId, id)))!
-        )
-      )
-      .all();
-
-    const completedIds = new Set(completed.map((p) => p.lessonId));
-
-    const completedDuration = courseLessons
-      .filter((l) => completedIds.has(l.id))
-      .reduce((sum, l) => sum + (l.durationMinutes ?? 1), 0);
-
-    return Math.round((completedDuration / totalDuration) * 100);
-  }
-
-  const completedCount = db
-    .select({ count: sql<number>`count(*)` })
-    .from(lessonProgress)
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        eq(lessonProgress.status, LessonProgressStatus.Completed),
-        or(...lessonIds.map((id) => eq(lessonProgress.lessonId, id)))!
-      )
-    )
-    .get();
-
-  return Math.round(((completedCount?.count ?? 0) / lessonIds.length) * 100);
-}
-
-function getCompletedLessonCount(userId: number, courseId: number) {
-  const lessonIds = getCourseLessonIds(courseId);
-  if (lessonIds.length === 0) return 0;
-
-  const result = db
-    .select({ count: sql<number>`count(*)` })
-    .from(lessonProgress)
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        eq(lessonProgress.status, LessonProgressStatus.Completed),
-        or(...lessonIds.map((id) => eq(lessonProgress.lessonId, id)))!
-      )
-    )
-    .get();
-
-  return result?.count ?? 0;
-}
-
-function getTotalLessonCount(courseId: number) {
-  return getCourseLessonIds(courseId).length;
-}
-
-function getNextIncompleteLesson(userId: number, courseId: number) {
-  const courseModules = db
-    .select()
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .orderBy(modules.position)
-    .all();
-
-  if (courseModules.length === 0) return null;
-
-  for (const mod of courseModules) {
-    const moduleLessons = db
-      .select()
-      .from(lessons)
-      .where(eq(lessons.moduleId, mod.id))
-      .orderBy(lessons.position)
-      .all();
-
-    for (const lesson of moduleLessons) {
-      const progress = getLessonProgress(userId, lesson.id);
-      if (!progress || progress.status !== LessonProgressStatus.Completed) {
-        return lesson;
-      }
-    }
-  }
-
-  return null;
-}
-
 export function meta() {
   return [
     { title: "Dashboard — Cadence" },
@@ -200,16 +49,8 @@ export async function loader({ request }: Route.LoaderArgs) {
   const enrolledCourses = getUserEnrolledCourses(currentUserId);
 
   const coursesWithProgress = enrolledCourses.map((enrollment) => {
-    const progress = calculateProgress(currentUserId, enrollment.courseId, false);
-    const completedLessons = getCompletedLessonCount(
-      currentUserId,
-      enrollment.courseId
-    );
-    const totalLessons = getTotalLessonCount(enrollment.courseId);
-    const nextLesson = getNextIncompleteLesson(
-      currentUserId,
-      enrollment.courseId
-    );
+    const { progress, completedLessons, totalLessons, nextLessonId } =
+      courseProgress.getCourseFigures(currentUserId, enrollment.courseId);
     const isCompleted = enrollment.completedAt !== null;
 
     return {
@@ -217,7 +58,7 @@ export async function loader({ request }: Route.LoaderArgs) {
       progress,
       completedLessons,
       totalLessons,
-      nextLessonId: nextLesson?.id ?? null,
+      nextLessonId,
       isCompleted,
     };
   });
