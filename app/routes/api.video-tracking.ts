@@ -39,6 +39,7 @@ export async function action({ request }: Route.ActionArgs) {
           status: 403,
         });
       case "unknown-lesson":
+      case "unknown-quiz":
         throw data("Lesson not found", { status: 404 });
       case "negative-position":
         throw data("Invalid watch position", { status: 400 });

@@ -7,6 +7,7 @@ import {
   recordWatch,
   type WatchEvent,
 } from "./lib/lessons";
+import { submitQuiz, type QuizAnswers } from "./lib/quizzes";
 
 export type { CourseFigures, LessonStatus } from "./lib/course-figures";
 export type {
@@ -15,6 +16,7 @@ export type {
   WriteFailure,
   WriteResult,
 } from "./lib/lessons";
+export type { QuestionResult, QuizAnswers, QuizResult } from "./lib/quizzes";
 
 /**
  * A Student's progress on courses, bound to a database or an open
@@ -67,6 +69,21 @@ export function createCourseProgress(database: Queryable) {
       now: Date
     ) {
       return recordWatch(database, studentId, lessonId, event, now);
+    },
+
+    /**
+     * Grades an attempt at the quiz against its Pass Mark and stores it as of
+     * `now`. The stored pass never changes, even if the Pass Mark does. A
+     * question with no answer, or an option from another question, is wrong.
+     * Needs an Enrollment on the quiz's course.
+     */
+    submitQuiz(
+      studentId: number,
+      quizId: number,
+      answers: QuizAnswers,
+      now: Date
+    ) {
+      return submitQuiz(database, studentId, quizId, answers, now);
     },
   };
 }

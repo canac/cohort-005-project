@@ -92,6 +92,50 @@ function watch(userId: number, lessonId: number, positionSeconds: number) {
   );
 }
 
+type QuizSpec = { passMark: number; questions: number };
+
+/** Each question gets a right and a wrong option. */
+function addQuiz(lessonId: number, { passMark, questions }: QuizSpec) {
+  const quiz = db
+    .insert(schema.quizzes)
+    .values({ lessonId, title: "Quiz", passingScore: passMark })
+    .returning()
+    .get();
+  const answers = Array.from({ length: questions }, (_, index) => {
+    const question = db
+      .insert(schema.quizQuestions)
+      .values({
+        quizId: quiz.id,
+        questionText: `Question ${index + 1}`,
+        questionType: schema.QuestionType.MultipleChoice,
+        position: index + 1,
+      })
+      .returning()
+      .get();
+    const [right, wrong] = [true, false].map(
+      (isCorrect) =>
+        db
+          .insert(schema.quizOptions)
+          .values({
+            questionId: question.id,
+            optionText: isCorrect ? "Right" : "Wrong",
+            isCorrect,
+          })
+          .returning()
+          .get().id
+    );
+    return { questionId: question.id, right, wrong };
+  });
+  return { quiz, answers };
+}
+
+function setPassMark(quizId: number, passMark: number) {
+  db.update(schema.quizzes)
+    .set({ passingScore: passMark })
+    .where(eq(schema.quizzes.id, quizId))
+    .run();
+}
+
 function removeEnrollment(enrollmentId: number) {
   db.delete(schema.enrollments)
     .where(eq(schema.enrollments.id, enrollmentId))
@@ -298,6 +342,7 @@ describe("recordWatch", () => {
       status: LessonProgressStatus.NotStarted,
       resumeSeconds: 120,
       shareWatched: 0.5,
+      bestAttempt: null,
     });
   });
 });
@@ -314,6 +359,43 @@ describe("getLessonState", () => {
       status: LessonProgressStatus.NotStarted,
       resumeSeconds: 200,
       shareWatched: 0,
+      bestAttempt: null,
+    });
+  });
+
+  it("shows the Student's highest-scoring quiz attempt", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    const { quiz, answers } = addQuiz(lesson.id, {
+      passMark: 0.5,
+      questions: 2,
+    });
+    const classmate = addStudent("classmate");
+    enroll(student.id, course.id);
+    enroll(classmate.id, course.id);
+    const progress = createCourseProgress(db);
+    const [first, second] = answers;
+    const allRight = {
+      [first.questionId]: first.right,
+      [second.questionId]: second.right,
+    };
+    progress.submitQuiz(
+      student.id,
+      quiz.id,
+      { [first.questionId]: first.wrong },
+      NOW
+    );
+    progress.submitQuiz(
+      student.id,
+      quiz.id,
+      { [first.questionId]: first.right },
+      NOW
+    );
+    progress.submitQuiz(student.id, quiz.id, {}, NOW);
+    progress.submitQuiz(classmate.id, quiz.id, allRight, NOW);
+
+    expect(progress.getLessonState(student.id, lesson.id).bestAttempt).toEqual({
+      score: 0.5,
+      passed: true,
     });
   });
 
@@ -362,6 +444,138 @@ describe("recordWatch refusals", () => {
     expect(
       progress.getCourseFigures(student.id, course.id).secondsWatched
     ).toBe(0);
+  });
+});
+
+describe("submitQuiz", () => {
+  it("passes a score exactly at the quiz's Pass Mark", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    const { quiz, answers } = addQuiz(lesson.id, {
+      passMark: 0.5,
+      questions: 2,
+    });
+    enroll(student.id, course.id);
+
+    const result = createCourseProgress(db).submitQuiz(
+      student.id,
+      quiz.id,
+      {
+        [answers[0].questionId]: answers[0].right,
+        [answers[1].questionId]: answers[1].wrong,
+      },
+      NOW
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        score: 0.5,
+        passed: true,
+        questions: [
+          {
+            questionId: answers[0].questionId,
+            correct: true,
+            selectedOptionId: answers[0].right,
+            correctOptionId: answers[0].right,
+          },
+          {
+            questionId: answers[1].questionId,
+            correct: false,
+            selectedOptionId: answers[1].wrong,
+            correctOptionId: answers[1].right,
+          },
+        ],
+      },
+    });
+  });
+});
+
+describe("submitQuiz pass and fail", () => {
+  it("fails a score just below the Pass Mark", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    const { quiz, answers } = addQuiz(lesson.id, {
+      passMark: 0.67,
+      questions: 3,
+    });
+    enroll(student.id, course.id);
+
+    const result = createCourseProgress(db).submitQuiz(
+      student.id,
+      quiz.id,
+      {
+        [answers[0].questionId]: answers[0].right,
+        [answers[1].questionId]: answers[1].right,
+        [answers[2].questionId]: answers[2].wrong,
+      },
+      NOW
+    );
+
+    expect(result).toMatchObject({ ok: true, value: { passed: false } });
+  });
+
+  it("keeps a stored pass after the Pass Mark is raised", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    const { quiz, answers } = addQuiz(lesson.id, {
+      passMark: 0.5,
+      questions: 2,
+    });
+    enroll(student.id, course.id);
+    const progress = createCourseProgress(db);
+    progress.submitQuiz(
+      student.id,
+      quiz.id,
+      { [answers[0].questionId]: answers[0].right },
+      NOW
+    );
+
+    setPassMark(quiz.id, 0.9);
+
+    expect(progress.getLessonState(student.id, lesson.id).bestAttempt).toEqual({
+      score: 0.5,
+      passed: true,
+    });
+  });
+});
+
+describe("submitQuiz refusals", () => {
+  it("refuses a Student with no Enrollment and stores no attempt", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    const { quiz, answers } = addQuiz(lesson.id, {
+      passMark: 0.5,
+      questions: 1,
+    });
+    const progress = createCourseProgress(db);
+
+    const result = progress.submitQuiz(
+      student.id,
+      quiz.id,
+      { [answers[0].questionId]: answers[0].right },
+      NOW
+    );
+
+    expect(result).toEqual({ ok: false, reason: "not-enrolled" });
+    expect(
+      progress.getLessonState(student.id, lesson.id).bestAttempt
+    ).toBeNull();
+  });
+
+  it("refuses a quiz on a course the Student isn't enrolled on", () => {
+    const other = addCourse("other");
+    const lesson = addLesson(addModule(other.id, 1).id, 1);
+    const { quiz } = addQuiz(lesson.id, { passMark: 0.5, questions: 1 });
+    enroll(student.id, course.id);
+
+    expect(
+      createCourseProgress(db).submitQuiz(student.id, quiz.id, {}, NOW)
+    ).toEqual({ ok: false, reason: "not-enrolled" });
+  });
+
+  it("refuses a quiz that doesn't exist", () => {
+    enroll(student.id, course.id);
+
+    expect(
+      createCourseProgress(db).submitQuiz(student.id, 9999, {}, NOW)
+    ).toEqual({ ok: false, reason: "unknown-quiz" });
   });
 });
 
