@@ -5,6 +5,8 @@ import * as schema from "~/db/schema";
 import { LessonProgressStatus } from "~/db/schema";
 import { createCourseProgress } from "../index.server";
 
+const NOW = new Date("2026-10-06T12:00:00.000Z");
+
 let db: TestDb;
 let student: typeof schema.users.$inferSelect;
 let course: typeof schema.courses.$inferSelect;
@@ -17,7 +19,7 @@ beforeEach(() => {
 });
 
 // ─── Fixtures ───
-// The module has no writes for these tables yet, so rows go in directly.
+// The module doesn't own these tables, so rows go in directly.
 // Kept in one place so a schema change touches only this block.
 
 function addModule(courseId: number, position: number) {
@@ -28,26 +30,21 @@ function addModule(courseId: number, position: number) {
     .get();
 }
 
-function addLesson(moduleId: number, position: number) {
+function addLesson(
+  moduleId: number,
+  position: number,
+  durationMinutes: number | null = null
+) {
   return db
     .insert(schema.lessons)
-    .values({ moduleId, title: `Lesson ${position}`, position })
+    .values({
+      moduleId,
+      title: `Lesson ${position}`,
+      position,
+      durationMinutes,
+    })
     .returning()
     .get();
-}
-
-function setStatus(
-  userId: number,
-  lessonId: number,
-  status: LessonProgressStatus
-) {
-  db.insert(schema.lessonProgress).values({ userId, lessonId, status }).run();
-}
-
-function watch(userId: number, lessonId: number, positionSeconds: number) {
-  db.insert(schema.videoWatchEvents)
-    .values({ userId, lessonId, eventType: "progress", positionSeconds })
-    .run();
 }
 
 function addStudent(name: string) {
@@ -76,6 +73,23 @@ function enroll(userId: number, courseId: number) {
     .values({ userId, courseId })
     .returning()
     .get();
+}
+
+function open(userId: number, lessonId: number) {
+  createCourseProgress(db).openLesson(userId, lessonId, NOW);
+}
+
+function complete(userId: number, lessonId: number) {
+  createCourseProgress(db).completeLesson(userId, lessonId, NOW);
+}
+
+function watch(userId: number, lessonId: number, positionSeconds: number) {
+  createCourseProgress(db).recordWatch(
+    userId,
+    lessonId,
+    { eventType: "progress", positionSeconds },
+    NOW
+  );
 }
 
 function removeEnrollment(enrollmentId: number) {
@@ -107,8 +121,9 @@ describe("getCourseFigures", () => {
     const later = addLesson(second.id, 1);
     const intro = addLesson(first.id, 1);
     const basics = addLesson(first.id, 2);
-    setStatus(student.id, intro.id, LessonProgressStatus.Completed);
-    setStatus(student.id, later.id, LessonProgressStatus.InProgress);
+    enroll(student.id, course.id);
+    complete(student.id, intro.id);
+    open(student.id, later.id);
 
     const figures = createCourseProgress(db).getCourseFigures(
       student.id,
@@ -132,8 +147,9 @@ describe("getCourseFigures", () => {
     const module = addModule(course.id, 1);
     const intro = addLesson(module.id, 1);
     const basics = addLesson(module.id, 2);
-    setStatus(student.id, intro.id, LessonProgressStatus.Completed);
-    setStatus(student.id, basics.id, LessonProgressStatus.Completed);
+    enroll(student.id, course.id);
+    complete(student.id, intro.id);
+    complete(student.id, basics.id);
 
     const figures = createCourseProgress(db).getCourseFigures(
       student.id,
@@ -152,8 +168,12 @@ describe("getCourseFigures", () => {
     const module = addModule(course.id, 1);
     const intro = addLesson(module.id, 1);
     const basics = addLesson(module.id, 2);
-    const elsewhere = addLesson(addModule(addCourse("other").id, 1).id, 1);
+    const other = addCourse("other");
+    const elsewhere = addLesson(addModule(other.id, 1).id, 1);
     const classmate = addStudent("classmate");
+    enroll(student.id, course.id);
+    enroll(student.id, other.id);
+    enroll(classmate.id, course.id);
     watch(student.id, intro.id, 120);
     watch(student.id, intro.id, 300);
     watch(student.id, intro.id, 60);
@@ -174,7 +194,7 @@ describe("getCourseFigures", () => {
     const intro = addLesson(module.id, 1);
     addLesson(module.id, 2);
     const enrollment = enroll(student.id, course.id);
-    setStatus(student.id, intro.id, LessonProgressStatus.Completed);
+    complete(student.id, intro.id);
     watch(student.id, intro.id, 240);
     removeEnrollment(enrollment.id);
 
@@ -188,6 +208,206 @@ describe("getCourseFigures", () => {
       completedLessons: 1,
       totalLessons: 2,
       secondsWatched: 240,
+    });
+  });
+});
+
+describe("openLesson", () => {
+  it("marks the lesson in progress", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    enroll(student.id, course.id);
+    const progress = createCourseProgress(db);
+
+    const result = progress.openLesson(student.id, lesson.id, NOW);
+
+    expect(result).toEqual({
+      ok: true,
+      value: LessonProgressStatus.InProgress,
+    });
+    expect(progress.getLessonState(student.id, lesson.id).status).toBe(
+      LessonProgressStatus.InProgress
+    );
+  });
+  it("keeps a completed lesson completed", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    enroll(student.id, course.id);
+    const progress = createCourseProgress(db);
+    progress.completeLesson(student.id, lesson.id, NOW);
+
+    const result = progress.openLesson(student.id, lesson.id, NOW);
+
+    expect(result).toEqual({ ok: true, value: LessonProgressStatus.Completed });
+    expect(progress.getCourseFigures(student.id, course.id).progress).toBe(100);
+  });
+});
+
+describe("completeLesson", () => {
+  it("makes the lesson a Completed Lesson in Course Progress", () => {
+    const module = addModule(course.id, 1);
+    const intro = addLesson(module.id, 1);
+    addLesson(module.id, 2);
+    enroll(student.id, course.id);
+    const progress = createCourseProgress(db);
+    progress.openLesson(student.id, intro.id, NOW);
+
+    const result = progress.completeLesson(student.id, intro.id, NOW);
+
+    expect(result).toEqual({ ok: true, value: LessonProgressStatus.Completed });
+    expect(progress.getCourseFigures(student.id, course.id)).toMatchObject({
+      progress: 50,
+      completedLessons: 1,
+      lessonStatuses: { [intro.id]: LessonProgressStatus.Completed },
+    });
+  });
+
+  it("completes a lesson the Student never opened", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    enroll(student.id, course.id);
+    const progress = createCourseProgress(db);
+
+    progress.completeLesson(student.id, lesson.id, NOW);
+
+    expect(progress.getLessonState(student.id, lesson.id).status).toBe(
+      LessonProgressStatus.Completed
+    );
+  });
+});
+
+describe("recordWatch", () => {
+  it("resumes at the latest position and shares the furthest point of the lesson's length", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1, 10);
+    enroll(student.id, course.id);
+    const progress = createCourseProgress(db);
+    const minuteLater = new Date(NOW.getTime() + 60_000);
+
+    const result = progress.recordWatch(
+      student.id,
+      lesson.id,
+      { eventType: "pause", positionSeconds: 300 },
+      NOW
+    );
+    progress.recordWatch(
+      student.id,
+      lesson.id,
+      { eventType: "play", positionSeconds: 120 },
+      minuteLater
+    );
+
+    expect(result).toEqual({ ok: true, value: undefined });
+    expect(progress.getLessonState(student.id, lesson.id)).toEqual({
+      status: LessonProgressStatus.NotStarted,
+      resumeSeconds: 120,
+      shareWatched: 0.5,
+    });
+  });
+});
+
+describe("getLessonState", () => {
+  it("shows nothing watched of a lesson with no length", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1, null);
+    enroll(student.id, course.id);
+    watch(student.id, lesson.id, 200);
+
+    expect(
+      createCourseProgress(db).getLessonState(student.id, lesson.id)
+    ).toEqual({
+      status: LessonProgressStatus.NotStarted,
+      resumeSeconds: 200,
+      shareWatched: 0,
+    });
+  });
+
+  it("never shares more than the whole lesson", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1, 1);
+    enroll(student.id, course.id);
+    watch(student.id, lesson.id, 90);
+
+    expect(
+      createCourseProgress(db).getLessonState(student.id, lesson.id)
+        .shareWatched
+    ).toBe(1);
+  });
+});
+
+describe("recordWatch refusals", () => {
+  it("refuses a negative position and records nothing", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1, 10);
+    enroll(student.id, course.id);
+    const progress = createCourseProgress(db);
+
+    const result = progress.recordWatch(
+      student.id,
+      lesson.id,
+      { eventType: "progress", positionSeconds: -5 },
+      NOW
+    );
+
+    expect(result).toEqual({ ok: false, reason: "negative-position" });
+    expect(progress.getLessonState(student.id, lesson.id).resumeSeconds).toBe(
+      0
+    );
+  });
+
+  it("records nothing for a Student with no Enrollment", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    const progress = createCourseProgress(db);
+
+    progress.recordWatch(
+      student.id,
+      lesson.id,
+      { eventType: "progress", positionSeconds: 30 },
+      NOW
+    );
+
+    expect(
+      progress.getCourseFigures(student.id, course.id).secondsWatched
+    ).toBe(0);
+  });
+});
+
+describe("every write", () => {
+  const writes = {
+    openLesson: (studentId: number, lessonId: number) =>
+      createCourseProgress(db).openLesson(studentId, lessonId, NOW),
+    completeLesson: (studentId: number, lessonId: number) =>
+      createCourseProgress(db).completeLesson(studentId, lessonId, NOW),
+    recordWatch: (studentId: number, lessonId: number) =>
+      createCourseProgress(db).recordWatch(
+        studentId,
+        lessonId,
+        { eventType: "progress", positionSeconds: 30 },
+        NOW
+      ),
+  };
+
+  describe.each(Object.entries(writes))("%s", (_name, write) => {
+    it("refuses a Student with no Enrollment", () => {
+      const lesson = addLesson(addModule(course.id, 1).id, 1);
+
+      expect(write(student.id, lesson.id)).toEqual({
+        ok: false,
+        reason: "not-enrolled",
+      });
+    });
+
+    it("refuses a lesson on a course the Student isn't enrolled on", () => {
+      const other = addCourse("other");
+      const lesson = addLesson(addModule(other.id, 1).id, 1);
+      enroll(student.id, course.id);
+
+      expect(write(student.id, lesson.id)).toEqual({
+        ok: false,
+        reason: "not-enrolled",
+      });
+    });
+
+    it("refuses a lesson that doesn't exist", () => {
+      enroll(student.id, course.id);
+
+      expect(write(student.id, 9999)).toEqual({
+        ok: false,
+        reason: "unknown-lesson",
+      });
     });
   });
 });
