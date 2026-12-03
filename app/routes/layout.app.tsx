@@ -10,14 +10,11 @@ import {
 import { Toaster } from "sonner";
 import { getCurrentUserId, getDevCountry } from "~/lib/session";
 import { getCountryTierInfo, COUNTRIES } from "~/lib/ppp";
-import { eq, and, sql, desc } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { db } from "~/db";
 import {
   users,
   courses,
-  modules,
-  lessons,
-  lessonProgress,
   teams,
   teamMembers,
   TeamMemberRole,
@@ -53,24 +50,8 @@ function isTeamAdmin(userId: number) {
   return !!getTeamForAdmin(userId);
 }
 
-function getRecentlyProgressedCourses(userId: number, limit: number = 3) {
-  return db
-    .select({
-      courseId: courses.id,
-      courseTitle: courses.title,
-      courseSlug: courses.slug,
-      coverImageUrl: courses.coverImageUrl,
-      lastActivityId: sql<number>`max(${lessonProgress.id})`,
-    })
-    .from(lessonProgress)
-    .innerJoin(lessons, eq(lessonProgress.lessonId, lessons.id))
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .innerJoin(courses, eq(modules.courseId, courses.id))
-    .where(eq(lessonProgress.userId, userId))
-    .groupBy(courses.id)
-    .orderBy(desc(sql`max(${lessonProgress.id})`))
-    .limit(limit)
-    .all();
+function getCourseById(id: number) {
+  return db.select().from(courses).where(eq(courses.id, id)).get();
 }
 
 export async function loader({ request }: Route.LoaderArgs) {
@@ -81,19 +62,23 @@ export async function loader({ request }: Route.LoaderArgs) {
   const countryTierInfo = getCountryTierInfo(devCountry);
 
   const recentCourses = currentUserId
-    ? getRecentlyProgressedCourses(currentUserId).map((course) => {
-        const { completedLessons, totalLessons, progress } =
-          courseProgress.getCourseFigures(currentUserId, course.courseId);
-        return {
-          courseId: course.courseId,
-          title: course.courseTitle,
-          slug: course.courseSlug,
-          coverImageUrl: course.coverImageUrl,
-          completedLessons,
-          totalLessons,
-          progress,
-        };
-      })
+    ? courseProgress
+        .getRecentCourseIds(currentUserId, 3)
+        .flatMap((courseId) => {
+          const course = getCourseById(courseId);
+          if (!course) return [];
+          const { completedLessons, totalLessons, progress } =
+            courseProgress.getCourseFigures(currentUserId, courseId);
+          return {
+            courseId,
+            title: course.title,
+            slug: course.slug,
+            coverImageUrl: course.coverImageUrl,
+            completedLessons,
+            totalLessons,
+            progress,
+          };
+        })
     : [];
 
   return {

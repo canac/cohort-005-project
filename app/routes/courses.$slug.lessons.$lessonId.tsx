@@ -23,7 +23,7 @@ import {
   courseProgress,
   type LessonStatus,
   type QuizAnswers,
-  type WriteFailure,
+  throwWriteFailure,
 } from "~/modules/course-progress/index.server";
 import { db } from "~/db";
 import {
@@ -227,19 +227,6 @@ function requireLessonInCourse(lessonId: number, courseId: number) {
 
 function getUserById(id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
-}
-
-function throwWriteFailure(reason: WriteFailure): never {
-  switch (reason) {
-    case "not-enrolled":
-      throw data("Enroll in this course to record progress", { status: 403 });
-    case "unknown-lesson":
-      throw data("Lesson not found", { status: 404 });
-    case "unknown-quiz":
-      throw data("Quiz not found", { status: 404 });
-    case "negative-position":
-      throw data("Invalid watch position", { status: 400 });
-  }
 }
 
 function getCourseForLesson(lessonId: number) {
@@ -447,7 +434,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   let lessonStatus: LessonProgressStatus | null = null;
   let lastWatchPosition = 0;
   let watchProgress = 0;
-  let lessonProgressMap: Record<number, LessonStatus> = {};
+  let lessonStatuses: Record<number, LessonStatus> = {};
   let bestAttempt: { score: number; passed: boolean } | null = null;
 
   if (currentUserId && enrolled) {
@@ -455,7 +442,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     const state = courseProgress.getLessonState(currentUserId, lessonId);
     lessonStatus = state.status;
     bestAttempt = state.bestAttempt;
-    lessonProgressMap = courseProgress.getCourseFigures(
+    lessonStatuses = courseProgress.getCourseFigures(
       currentUserId,
       course.id
     ).lessonStatuses;
@@ -568,7 +555,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     bestAttempt,
     lastWatchPosition,
     watchProgress,
-    lessonProgressMap,
+    lessonStatuses,
     pppBlocked,
     pppBlockedCountry,
     pppPurchaseCountry,
@@ -789,7 +776,7 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
     bestAttempt,
     lastWatchPosition,
     watchProgress,
-    lessonProgressMap,
+    lessonStatuses,
     pppBlocked,
     pppBlockedCountry,
     pppPurchaseCountry,
@@ -869,7 +856,7 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
         course={course}
         curriculum={curriculum}
         currentLessonId={lesson.id}
-        lessonProgressMap={lessonProgressMap}
+        lessonStatuses={lessonStatuses}
         enrolled={enrolled}
       />
 
@@ -1150,7 +1137,7 @@ function CurriculumSidebar({
   course,
   curriculum,
   currentLessonId,
-  lessonProgressMap,
+  lessonStatuses,
   enrolled,
 }: {
   course: { id: number; title: string; slug: string };
@@ -1160,7 +1147,7 @@ function CurriculumSidebar({
     lessons: Array<{ id: number; title: string }>;
   }>;
   currentLessonId: number;
-  lessonProgressMap: Record<number, string>;
+  lessonStatuses: Record<number, string>;
   enrolled: boolean;
 }) {
   // Find which module the current lesson belongs to
@@ -1222,7 +1209,7 @@ function CurriculumSidebar({
                   <ul className="ml-4 space-y-0.5 py-1">
                     {mod.lessons.map((l) => {
                       const isCurrent = l.id === currentLessonId;
-                      const status = lessonProgressMap[l.id];
+                      const status = lessonStatuses[l.id];
                       const isCompleted =
                         status === LessonProgressStatus.Completed;
                       const isInProgress =

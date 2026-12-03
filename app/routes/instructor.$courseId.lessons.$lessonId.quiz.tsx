@@ -59,7 +59,7 @@ const quizParamsSchema = z.object({
 
 const wizardDataSchema = z.object({
   title: z.string().trim().min(1, "Quiz title is required."),
-  passingScore: z.number(),
+  passingScore: z.number().min(0).max(100),
   questions: z
     .array(
       z.object({

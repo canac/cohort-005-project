@@ -1,6 +1,4 @@
-import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
-import { and, asc, eq, inArray, max } from "drizzle-orm";
-import type * as schema from "~/db/schema";
+import { and, asc, desc, eq, inArray, max } from "drizzle-orm";
 import {
   lessonProgress,
   lessons,
@@ -8,10 +6,7 @@ import {
   modules,
   videoWatchEvents,
 } from "~/db/schema";
-
-export type Db = BetterSQLite3Database<typeof schema>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
-export type Queryable = Db | Tx;
+import type { Queryable } from "./types";
 
 export type LessonStatus =
   LessonProgressStatus.InProgress | LessonProgressStatus.Completed;
@@ -67,12 +62,26 @@ function getLessonStatuses(
     .all();
 
   for (const { lessonId, status } of rows) {
-    if (status === LessonProgressStatus.NotStarted) continue;
-    // Duplicate rows can exist (no unique index); a completion always wins.
-    if (statuses[lessonId] === LessonProgressStatus.Completed) continue;
-    statuses[lessonId] = status;
+    const strongest = strongestStatus([statuses[lessonId], status]);
+    if (strongest !== LessonProgressStatus.NotStarted) {
+      statuses[lessonId] = strongest;
+    }
   }
   return statuses;
+}
+
+/** The status a Student's lesson has, given every progress row they have on it. */
+export function strongestStatus(
+  statuses: (LessonProgressStatus | undefined)[]
+): LessonProgressStatus {
+  // Duplicate rows can exist (no unique index); a completion always wins.
+  if (statuses.includes(LessonProgressStatus.Completed)) {
+    return LessonProgressStatus.Completed;
+  }
+  if (statuses.includes(LessonProgressStatus.InProgress)) {
+    return LessonProgressStatus.InProgress;
+  }
+  return LessonProgressStatus.NotStarted;
 }
 
 function getSecondsWatched(
@@ -133,4 +142,34 @@ export function getCourseFigures(
     lessonStatuses,
     nextLessonId: lessonIds.find((id) => !isCompleted(id)) ?? null,
   };
+}
+
+export function getRecentCourseIds(
+  db: Queryable,
+  studentId: number,
+  limit: number
+) {
+  const latestProgress = max(lessonProgress.id);
+  return db
+    .select({ courseId: modules.courseId })
+    .from(lessonProgress)
+    .innerJoin(lessons, eq(lessonProgress.lessonId, lessons.id))
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(eq(lessonProgress.userId, studentId))
+    .groupBy(modules.courseId)
+    .orderBy(desc(latestProgress))
+    .limit(limit)
+    .all()
+    .map((row) => row.courseId);
+}
+
+export function getStudentIdsWithProgress(db: Queryable, courseId: number) {
+  return db
+    .selectDistinct({ studentId: lessonProgress.userId })
+    .from(lessonProgress)
+    .innerJoin(lessons, eq(lessonProgress.lessonId, lessons.id))
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(eq(modules.courseId, courseId))
+    .all()
+    .map((row) => row.studentId);
 }

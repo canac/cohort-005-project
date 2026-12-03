@@ -163,13 +163,13 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   const currentUserId = await getCurrentUserId(request);
 
   let enrolled = false;
-  let lessonProgressMap: Record<number, LessonStatus> = {};
+  let lessonStatuses: Record<number, LessonStatus> = {};
 
   if (currentUserId) {
     enrolled = isUserEnrolled(currentUserId, course.id);
 
     if (enrolled) {
-      lessonProgressMap = courseProgress.getCourseFigures(
+      lessonStatuses = courseProgress.getCourseFigures(
         currentUserId,
         course.id
       ).lessonStatuses;
@@ -179,7 +179,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   // Calculate module-level progress
   const totalLessons = moduleWithLessons.lessons.length;
   const completedLessons = moduleWithLessons.lessons.filter(
-    (l) => lessonProgressMap[l.id] === LessonProgressStatus.Completed
+    (l) => lessonStatuses[l.id] === LessonProgressStatus.Completed
   ).length;
   const moduleProgress =
     totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 100) : 0;
@@ -200,7 +200,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     },
     module: moduleWithLessons,
     enrolled,
-    lessonProgressMap,
+    lessonStatuses,
     moduleProgress,
     completedLessons,
     totalLessons,
@@ -241,7 +241,7 @@ export default function ModuleDetail({ loaderData }: Route.ComponentProps) {
     course,
     module: mod,
     enrolled,
-    lessonProgressMap,
+    lessonStatuses,
     moduleProgress,
     completedLessons,
     totalLessons,
@@ -326,7 +326,7 @@ export default function ModuleDetail({ loaderData }: Route.ComponentProps) {
       ) : (
         <div className="space-y-1">
           {mod.lessons.map((lesson) => {
-            const status = lessonProgressMap[lesson.id];
+            const status = lessonStatuses[lesson.id];
             const isCompleted = status === LessonProgressStatus.Completed;
             const isInProgress = status === LessonProgressStatus.InProgress;
             const hasVideo = !!lesson.videoUrl;

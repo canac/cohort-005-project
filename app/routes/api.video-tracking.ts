@@ -3,7 +3,10 @@ import { z } from "zod";
 import type { Route } from "./+types/api.video-tracking";
 import { getCurrentUserId } from "~/lib/session";
 import { parseJsonBody } from "~/lib/validation";
-import { courseProgress } from "~/modules/course-progress/index.server";
+import {
+  courseProgress,
+  throwWriteFailure,
+} from "~/modules/course-progress/index.server";
 
 const videoTrackingSchema = z.object({
   lessonId: z.number(),
@@ -32,19 +35,7 @@ export async function action({ request }: Route.ActionArgs) {
     new Date()
   );
 
-  if (!recorded.ok) {
-    switch (recorded.reason) {
-      case "not-enrolled":
-        throw data("Enroll in this course to record progress", {
-          status: 403,
-        });
-      case "unknown-lesson":
-      case "unknown-quiz":
-        throw data("Lesson not found", { status: 404 });
-      case "negative-position":
-        throw data("Invalid watch position", { status: 400 });
-    }
-  }
+  if (!recorded.ok) throwWriteFailure(recorded.reason);
 
   return { success: true };
 }

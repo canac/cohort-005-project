@@ -245,7 +245,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
   let enrolled = false;
   let progress = 0;
-  let lessonProgressMap: Record<number, string> = {};
+  let lessonStatuses: Record<number, string> = {};
   let nextLessonId: number | null = null;
   let refundOffer: RefundOffer | null = null;
 
@@ -257,7 +257,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
       const figures = courseProgress.getCourseFigures(currentUserId, course.id);
       progress = figures.progress;
-      lessonProgressMap = figures.lessonStatuses;
+      lessonStatuses = figures.lessonStatuses;
       nextLessonId = figures.nextLessonId;
     }
   }
@@ -282,7 +282,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     lessonCount,
     enrolled,
     progress,
-    lessonProgressMap,
+    lessonStatuses,
     nextLessonId,
     currentUserId,
     pppPrice,
@@ -383,7 +383,7 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
     lessonCount,
     enrolled,
     progress,
-    lessonProgressMap,
+    lessonStatuses,
     nextLessonId,
     currentUserId,
     pppPrice,
@@ -566,7 +566,7 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
               course={course}
               enrolled={enrolled}
               isInstructor={isInstructor}
-              lessonProgressMap={lessonProgressMap}
+              lessonStatuses={lessonStatuses}
             />
           </div>
         </div>
@@ -780,7 +780,7 @@ function CourseContent({
   course,
   enrolled,
   isInstructor,
-  lessonProgressMap,
+  lessonStatuses,
 }: {
   course: {
     id: number;
@@ -797,7 +797,7 @@ function CourseContent({
   };
   enrolled: boolean;
   isInstructor: boolean;
-  lessonProgressMap: Record<number, string>;
+  lessonStatuses: Record<number, string>;
 }) {
   return (
     <div>
@@ -826,7 +826,7 @@ function CourseContent({
               <CardContent>
                 <ul className="space-y-2">
                   {mod.lessons.map((lesson) => {
-                    const status = lessonProgressMap[lesson.id];
+                    const status = lessonStatuses[lesson.id];
                     const isCompleted =
                       status === LessonProgressStatus.Completed;
                     const isLessonInProgress =

@@ -20,9 +20,8 @@ import {
   lessons,
   enrollments,
   quizzes,
-  quizAttempts,
 } from "~/db/schema";
-import { eq, and, or, sql, desc, gt, gte } from "drizzle-orm";
+import { eq, and, or, sql, gt, gte } from "drizzle-orm";
 import { courseProgress } from "~/modules/course-progress/index.server";
 import { formatDuration, formatPrice } from "~/lib/utils";
 import { MonacoMarkdownEditor } from "~/components/monaco-markdown-editor";
@@ -386,18 +385,6 @@ function getQuizByLessonId(lessonId: number) {
   return db.select().from(quizzes).where(eq(quizzes.lessonId, lessonId)).get();
 }
 
-function getBestAttempt(userId: number, quizId: number) {
-  return db
-    .select()
-    .from(quizAttempts)
-    .where(
-      and(eq(quizAttempts.userId, userId), eq(quizAttempts.quizId, quizId))
-    )
-    .orderBy(desc(quizAttempts.score))
-    .limit(1)
-    .get();
-}
-
 const courseEditorParamsSchema = z.object({
   courseId: z.coerce.number().int(),
 });
@@ -542,7 +529,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     );
 
     const quizScores = lessonQuizzes.map((lq) => {
-      const bestAttempt = getBestAttempt(enrollment.userId, lq.quizId);
+      const bestAttempt = courseProgress.getBestAttempt(
+        enrollment.userId,
+        lq.lessonId
+      );
       return {
         quizId: lq.quizId,
         quizTitle: lq.quizTitle,
