@@ -128,6 +128,12 @@ describe("search words", () => {
     expect(titles({ q: "%" })).toEqual(["100% CSS"]);
     expect(titles({ q: "_" })).toEqual(["100% CSS"]);
   });
+
+  it("treats a backslash as a plain character", () => {
+    addCourse({ title: "Escaping \\n in strings" });
+    addCourse({ title: "Newlines" });
+    expect(titles({ q: "\\n" })).toEqual(["Escaping \\n in strings"]);
+  });
 });
 
 describe("filters", () => {
@@ -155,6 +161,13 @@ describe("filters", () => {
       new URLSearchParams({ q: "  react ", category: "" })
     );
     expect(filters).toEqual({ search: "react", category: null });
+  });
+
+  it("puts the later-added course first when two share a date", () => {
+    const createdAt = "2026-02-01T00:00:00.000Z";
+    addCourse({ title: "First Added", createdAt });
+    addCourse({ title: "Second Added", createdAt });
+    expect(titles({})).toEqual(["Second Added", "First Added"]);
   });
 
   it("returns at most one page of courses", () => {
