@@ -9,8 +9,7 @@ import {
   quizzes,
 } from "~/db/schema";
 import { isEnrolled } from "~/lib/enrollments.server";
-import type { Queryable } from "./course-figures";
-import type { WriteResult } from "./lessons";
+import type { QuizWriteFailure, Queryable, WriteResult } from "./types";
 
 /** The option picked for each question, by question id. */
 export type QuizAnswers = Record<number, number>;
@@ -52,7 +51,7 @@ export function submitQuiz(
   quizId: number,
   answers: QuizAnswers,
   now: Date
-): WriteResult<QuizResult> {
+): WriteResult<QuizResult, QuizWriteFailure> {
   const quiz = db
     .select({ passMark: quizzes.passingScore, courseId: modules.courseId })
     .from(quizzes)

@@ -654,3 +654,92 @@ describe("every write", () => {
     });
   });
 });
+
+describe("getBestAttempt", () => {
+  it("prefers a pass over a fail at the same score", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    const { quiz, answers } = addQuiz(lesson.id, {
+      passMark: 0.9,
+      questions: 2,
+    });
+    enroll(student.id, course.id);
+    const progress = createCourseProgress(db);
+    const halfRight = { [answers[0].questionId]: answers[0].right };
+    progress.submitQuiz(student.id, quiz.id, halfRight, NOW);
+    setPassMark(quiz.id, 0.5);
+    progress.submitQuiz(student.id, quiz.id, halfRight, NOW);
+
+    expect(progress.getBestAttempt(student.id, lesson.id)).toEqual({
+      score: 0.5,
+      passed: true,
+    });
+  });
+
+  it("is null before any attempt", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    addQuiz(lesson.id, { passMark: 0.5, questions: 1 });
+
+    expect(
+      createCourseProgress(db).getBestAttempt(student.id, lesson.id)
+    ).toBeNull();
+  });
+});
+
+describe("getRecentCourseIds", () => {
+  it("lists the courses the Student last made progress on, newest first", () => {
+    const courses = [course, addCourse("second"), addCourse("third")];
+    const [first, second, third] = courses.map((each) => {
+      enroll(student.id, each.id);
+      return addLesson(addModule(each.id, 1).id, 1);
+    });
+    open(student.id, first.id);
+    open(student.id, second.id);
+    open(student.id, third.id);
+    complete(student.id, addLesson(first.moduleId, 2).id);
+
+    expect(createCourseProgress(db).getRecentCourseIds(student.id, 2)).toEqual([
+      courses[0].id,
+      courses[2].id,
+    ]);
+  });
+
+  it("leaves out other Students' courses", () => {
+    const classmate = addStudent("classmate");
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    enroll(classmate.id, course.id);
+    open(classmate.id, lesson.id);
+
+    expect(createCourseProgress(db).getRecentCourseIds(student.id, 3)).toEqual(
+      []
+    );
+  });
+});
+
+describe("getStudentIdsWithProgress", () => {
+  it("lists every Student with progress on the course, Lapsed ones included", () => {
+    const lesson = addLesson(addModule(course.id, 1).id, 1);
+    const lapsed = addStudent("lapsed");
+    const idle = addStudent("idle");
+    enroll(student.id, course.id);
+    enroll(idle.id, course.id);
+    const lapsedEnrollment = enroll(lapsed.id, course.id);
+    open(student.id, lesson.id);
+    complete(lapsed.id, lesson.id);
+    removeEnrollment(lapsedEnrollment.id);
+
+    expect(
+      createCourseProgress(db).getStudentIdsWithProgress(course.id).sort()
+    ).toEqual([student.id, lapsed.id].sort());
+  });
+
+  it("leaves out progress on other courses", () => {
+    const other = addCourse("other");
+    const lesson = addLesson(addModule(other.id, 1).id, 1);
+    enroll(student.id, other.id);
+    open(student.id, lesson.id);
+
+    expect(
+      createCourseProgress(db).getStudentIdsWithProgress(course.id)
+    ).toEqual([]);
+  });
+});

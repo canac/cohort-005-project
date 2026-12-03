@@ -1,22 +1,36 @@
 import { db } from "~/db";
-import { getCourseFigures, type Queryable } from "./lib/course-figures";
+import {
+  getCourseFigures,
+  getRecentCourseIds,
+  getStudentIdsWithProgress,
+} from "./lib/course-figures";
 import {
   completeLesson,
+  getBestAttempt,
   getLessonState,
   openLesson,
   recordWatch,
   type WatchEvent,
 } from "./lib/lessons";
 import { submitQuiz, type QuizAnswers } from "./lib/quizzes";
+import type { Queryable } from "./lib/types";
 
 export type { CourseFigures, LessonStatus } from "./lib/course-figures";
+export type { LessonState, WatchEvent } from "./lib/lessons";
+export type { QuestionResult, QuizAnswers, QuizResult } from "./lib/quizzes";
 export type {
-  LessonState,
-  WatchEvent,
+  LessonWriteFailure,
+  QuizWriteFailure,
+  WatchWriteFailure,
   WriteFailure,
   WriteResult,
-} from "./lib/lessons";
-export type { QuestionResult, QuizAnswers, QuizResult } from "./lib/quizzes";
+} from "./lib/types";
+
+/**
+ * Throws the HTTP response for a write's failure: 403 for `not-enrolled`,
+ * 404 for an unknown lesson or quiz, 400 for a negative position.
+ */
+export { throwWriteFailure } from "./lib/write-failure";
 
 /**
  * A Student's progress on courses, bound to a database or an open
@@ -34,6 +48,22 @@ export function createCourseProgress(database: Queryable) {
     },
 
     /**
+     * The courses the Student most recently started a new lesson on,
+     * newest first, at most `limit`. Never checks Enrollment.
+     */
+    getRecentCourseIds(studentId: number, limit: number) {
+      return getRecentCourseIds(database, studentId, limit);
+    },
+
+    /**
+     * Every Student with progress on the course, enrolled or Lapsed
+     * (docs/adr/0001).
+     */
+    getStudentIdsWithProgress(courseId: number) {
+      return getStudentIdsWithProgress(database, courseId);
+    },
+
+    /**
      * One Student's state on one lesson. Never checks Enrollment, like every
      * read.
      */
@@ -42,9 +72,17 @@ export function createCourseProgress(database: Queryable) {
     },
 
     /**
+     * The Student's best attempt at the lesson's quiz, or null if none: the
+     * highest score, and a pass over a fail at the same score.
+     */
+    getBestAttempt(studentId: number, lessonId: number) {
+      return getBestAttempt(database, studentId, lessonId);
+    },
+
+    /**
      * Marks the lesson in progress, or leaves it completed if it already is.
      * Resolves to the lesson's status. Needs an Enrollment on the lesson's
-     * course.
+     * course. Takes `now` like every write, though no start time is stored.
      */
     openLesson(studentId: number, lessonId: number, now: Date) {
       return openLesson(database, studentId, lessonId);

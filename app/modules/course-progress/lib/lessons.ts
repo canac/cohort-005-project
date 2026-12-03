@@ -9,13 +9,13 @@ import {
   videoWatchEvents,
 } from "~/db/schema";
 import { isEnrolled } from "~/lib/enrollments.server";
-import type { Queryable } from "./course-figures";
-
-export type WriteFailure =
-  "not-enrolled" | "unknown-lesson" | "unknown-quiz" | "negative-position";
-
-export type WriteResult<T> =
-  { ok: true; value: T } | { ok: false; reason: WriteFailure };
+import { strongestStatus } from "./course-figures";
+import type {
+  LessonWriteFailure,
+  Queryable,
+  WatchWriteFailure,
+  WriteResult,
+} from "./types";
 
 export type LessonState = {
   status: LessonProgressStatus;
@@ -45,14 +45,14 @@ function checkCanWrite(
   db: Queryable,
   studentId: number,
   lessonId: number
-): WriteFailure | null {
+): LessonWriteFailure | null {
   const courseId = findCourseOfLesson(db, lessonId);
   if (courseId === undefined) return "unknown-lesson";
   if (!isEnrolled(db, studentId, courseId)) return "not-enrolled";
   return null;
 }
 
-function progressRows(db: Queryable, studentId: number, lessonId: number) {
+function progressRows(studentId: number, lessonId: number) {
   return and(
     eq(lessonProgress.userId, studentId),
     eq(lessonProgress.lessonId, lessonId)
@@ -64,27 +64,40 @@ function getStatus(
   studentId: number,
   lessonId: number
 ): LessonProgressStatus {
-  const statuses = db
-    .select({ status: lessonProgress.status })
-    .from(lessonProgress)
-    .where(progressRows(db, studentId, lessonId))
-    .all()
-    .map((row) => row.status);
-  // Duplicate rows can exist (no unique index); a completion always wins.
-  if (statuses.includes(LessonProgressStatus.Completed)) {
-    return LessonProgressStatus.Completed;
+  return strongestStatus(
+    db
+      .select({ status: lessonProgress.status })
+      .from(lessonProgress)
+      .where(progressRows(studentId, lessonId))
+      .all()
+      .map((row) => row.status)
+  );
+}
+
+function setProgress(
+  db: Queryable,
+  studentId: number,
+  lessonId: number,
+  values: { status: LessonProgressStatus; completedAt?: string }
+) {
+  const updated = db
+    .update(lessonProgress)
+    .set(values)
+    .where(progressRows(studentId, lessonId))
+    .returning({ id: lessonProgress.id })
+    .all();
+  if (updated.length === 0) {
+    db.insert(lessonProgress)
+      .values({ userId: studentId, lessonId, ...values })
+      .run();
   }
-  if (statuses.includes(LessonProgressStatus.InProgress)) {
-    return LessonProgressStatus.InProgress;
-  }
-  return LessonProgressStatus.NotStarted;
 }
 
 export function openLesson(
   db: Queryable,
   studentId: number,
   lessonId: number
-): WriteResult<LessonProgressStatus> {
+): WriteResult<LessonProgressStatus, LessonWriteFailure> {
   const failure = checkCanWrite(db, studentId, lessonId);
   if (failure) return { ok: false, reason: failure };
 
@@ -92,22 +105,17 @@ export function openLesson(
   if (status !== LessonProgressStatus.NotStarted)
     return { ok: true, value: status };
 
-  const inProgress = { status: LessonProgressStatus.InProgress };
-  const updated = db
-    .update(lessonProgress)
-    .set(inProgress)
-    .where(progressRows(db, studentId, lessonId))
-    .returning({ id: lessonProgress.id })
-    .all();
-  if (updated.length === 0) {
-    db.insert(lessonProgress)
-      .values({ userId: studentId, lessonId, ...inProgress })
-      .run();
-  }
+  setProgress(db, studentId, lessonId, {
+    status: LessonProgressStatus.InProgress,
+  });
   return { ok: true, value: LessonProgressStatus.InProgress };
 }
 
-function getBestAttempt(db: Queryable, studentId: number, lessonId: number) {
+export function getBestAttempt(
+  db: Queryable,
+  studentId: number,
+  lessonId: number
+) {
   return (
     db
       .select({ score: quizAttempts.score, passed: quizAttempts.passed })
@@ -163,25 +171,14 @@ export function completeLesson(
   studentId: number,
   lessonId: number,
   now: Date
-): WriteResult<LessonProgressStatus> {
+): WriteResult<LessonProgressStatus, LessonWriteFailure> {
   const failure = checkCanWrite(db, studentId, lessonId);
   if (failure) return { ok: false, reason: failure };
 
-  const completed = {
+  setProgress(db, studentId, lessonId, {
     status: LessonProgressStatus.Completed,
     completedAt: now.toISOString(),
-  };
-  const updated = db
-    .update(lessonProgress)
-    .set(completed)
-    .where(progressRows(db, studentId, lessonId))
-    .returning({ id: lessonProgress.id })
-    .all();
-  if (updated.length === 0) {
-    db.insert(lessonProgress)
-      .values({ userId: studentId, lessonId, ...completed })
-      .run();
-  }
+  });
   return { ok: true, value: LessonProgressStatus.Completed };
 }
 
@@ -192,7 +189,7 @@ export function recordWatch(
   lessonId: number,
   event: WatchEvent,
   now: Date
-): WriteResult<void> {
+): WriteResult<void, WatchWriteFailure> {
   const failure = checkCanWrite(db, studentId, lessonId);
   if (failure) return { ok: false, reason: failure };
   if (event.positionSeconds < 0)

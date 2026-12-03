@@ -15,11 +15,9 @@ import {
   courses,
   enrollments,
   quizzes,
-  quizAttempts,
-  lessonProgress,
   purchases,
 } from "~/db/schema";
-import { eq, and, or, desc, inArray, max } from "drizzle-orm";
+import { eq, and, inArray, max } from "drizzle-orm";
 import { courseProgress } from "~/modules/course-progress/index.server";
 
 function getUserById(id: number) {
@@ -46,15 +44,8 @@ function getCourseEnrolledStudents(courseId: number) {
 // Students who lost their Enrollment keep their progress, so they still show
 // on the roster. They have no Enrollment, so their purchase date stands in.
 function getCourseLapsedStudents(courseId: number, enrolledUserIds: number[]) {
-  const lessonIds = getCourseLessonIds(courseId);
-  if (lessonIds.length === 0) return [];
-
-  const withProgress = db
-    .selectDistinct({ userId: lessonProgress.userId })
-    .from(lessonProgress)
-    .where(inArray(lessonProgress.lessonId, lessonIds))
-    .all()
-    .map((row) => row.userId)
+  const withProgress = courseProgress
+    .getStudentIdsWithProgress(courseId)
     .filter((userId) => !enrolledUserIds.includes(userId));
 
   if (withProgress.length === 0) return [];
@@ -83,36 +74,6 @@ function getCourseLapsedStudents(courseId: number, enrolledUserIds: number[]) {
 
 function getQuizByLessonId(lessonId: number) {
   return db.select().from(quizzes).where(eq(quizzes.lessonId, lessonId)).get();
-}
-
-function getBestAttempt(userId: number, quizId: number) {
-  return db
-    .select()
-    .from(quizAttempts)
-    .where(
-      and(eq(quizAttempts.userId, userId), eq(quizAttempts.quizId, quizId))
-    )
-    .orderBy(desc(quizAttempts.score))
-    .limit(1)
-    .get();
-}
-
-function getCourseLessonIds(courseId: number): number[] {
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  if (courseModules.length === 0) return [];
-
-  const courseLessons = db
-    .select({ id: lessons.id })
-    .from(lessons)
-    .where(or(...courseModules.map((m) => eq(lessons.moduleId, m.id)))!)
-    .all();
-
-  return courseLessons.map((l) => l.id);
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -221,7 +182,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
     // Get best quiz attempt for each quiz in this course
     const quizScores = lessonQuizzes.map((lq) => {
-      const bestAttempt = getBestAttempt(enrollment.userId, lq.quizId);
+      const bestAttempt = courseProgress.getBestAttempt(
+        enrollment.userId,
+        lq.lessonId
+      );
       return {
         quizId: lq.quizId,
         quizTitle: lq.quizTitle,
