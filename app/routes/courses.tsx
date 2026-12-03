@@ -1,19 +1,17 @@
-import { Form, Link, useNavigation, isRouteErrorResponse } from "react-router";
+import { Link, useNavigation, isRouteErrorResponse } from "react-router";
 import type { Route } from "./+types/courses";
 import { db } from "~/db";
 import {
   courses as coursesTable,
   categories as categoriesTable,
-  users,
   modules,
   lessons,
   enrollments as enrollmentsTable,
   lessonProgress,
   courseRatings,
-  CourseStatus,
   LessonProgressStatus,
 } from "~/db/schema";
-import { eq, like, and, or, sql, inArray } from "drizzle-orm";
+import { eq, and, or, sql, inArray } from "drizzle-orm";
 import {
   Card,
   CardContent,
@@ -22,7 +20,10 @@ import {
 } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
-import { AlertTriangle, BookOpen, Search } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
+import { CatalogEmptyState } from "~/components/catalog-empty-state";
+import { CourseSearchForm } from "~/components/course-search-form";
+import { courseCatalog } from "~/modules/course-catalog/index.server";
 import { CourseImage } from "~/components/course-image";
 import { UserAvatar } from "~/components/user-avatar";
 import { getCurrentUserId } from "~/lib/session";
@@ -30,70 +31,6 @@ import { formatPrice } from "~/lib/utils";
 import { resolveCountry } from "~/lib/country.server";
 import { calculatePppPrice } from "~/lib/ppp";
 import { StarRating } from "~/components/star-rating";
-
-function buildCourseQuery(
-  search: string | null,
-  category: string | null,
-  status: CourseStatus | null,
-  sortBy: string | null,
-  limit: number,
-  offset: number
-) {
-  const conditions = [];
-
-  if (status) {
-    conditions.push(eq(coursesTable.status, status));
-  }
-
-  if (search) {
-    const term = `%${search}%`;
-    conditions.push(
-      or(like(coursesTable.title, term), like(coursesTable.description, term))
-    );
-  }
-
-  const query = db
-    .select({
-      id: coursesTable.id,
-      title: coursesTable.title,
-      slug: coursesTable.slug,
-      description: coursesTable.description,
-      salesCopy: coursesTable.salesCopy,
-      instructorId: coursesTable.instructorId,
-      categoryId: coursesTable.categoryId,
-      status: coursesTable.status,
-      coverImageUrl: coursesTable.coverImageUrl,
-      price: coursesTable.price,
-      pppEnabled: coursesTable.pppEnabled,
-      createdAt: coursesTable.createdAt,
-      updatedAt: coursesTable.updatedAt,
-      instructorName: users.name,
-      instructorAvatarUrl: users.avatarUrl,
-      categoryName: categoriesTable.name,
-    })
-    .from(coursesTable)
-    .innerJoin(users, eq(coursesTable.instructorId, users.id))
-    .innerJoin(
-      categoriesTable,
-      eq(coursesTable.categoryId, categoriesTable.id)
-    );
-
-  if (category) {
-    conditions.push(eq(categoriesTable.slug, category));
-  }
-
-  const filtered =
-    conditions.length > 0 ? query.where(and(...conditions)) : query;
-
-  const sorted =
-    sortBy === "title"
-      ? filtered.orderBy(coursesTable.title)
-      : sortBy === "oldest"
-        ? filtered.orderBy(coursesTable.createdAt)
-        : filtered.orderBy(sql`${coursesTable.createdAt} DESC`);
-
-  return sorted.limit(limit).offset(offset).all();
-}
 
 function getLessonCountForCourse(courseId: number) {
   const courseModules = db
@@ -283,17 +220,10 @@ export function meta() {
 }
 
 export async function loader({ request, url }: Route.LoaderArgs) {
-  const search = url.searchParams.get("q");
-  const category = url.searchParams.get("category");
-
-  const courses = buildCourseQuery(
-    search,
-    category,
-    CourseStatus.Published,
-    "newest",
-    50,
-    0
-  );
+  const {
+    filters: { search, category },
+    courses,
+  } = courseCatalog.search(url.searchParams);
 
   const currentUserId = await getCurrentUserId(request);
   const country = await resolveCountry(request);
@@ -405,32 +335,11 @@ export default function CourseCatalog({ loaderData }: Route.ComponentProps) {
         </p>
       </div>
 
-      {/* Search and Filter */}
-      <Form method="get" className="mb-8 flex flex-col gap-4 sm:flex-row">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <input
-            type="text"
-            name="q"
-            defaultValue={search ?? ""}
-            placeholder="Search courses..."
-            className="h-10 w-full rounded-md border border-input bg-background pl-10 pr-4 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          />
-        </div>
-        <select
-          name="category"
-          defaultValue={category ?? ""}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <option value="">All Categories</option>
-          {categories.map((cat) => (
-            <option key={cat.id} value={cat.slug}>
-              {cat.name}
-            </option>
-          ))}
-        </select>
-        <Button type="submit">Search</Button>
-      </Form>
+      <CourseSearchForm
+        search={search}
+        category={category}
+        categories={categories}
+      />
 
       {/* Course Grid */}
       {isSearching ? (
@@ -441,15 +350,7 @@ export default function CourseCatalog({ loaderData }: Route.ComponentProps) {
           ))}
         </div>
       ) : courses.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-16 text-center">
-          <BookOpen className="mb-4 size-12 text-muted-foreground/50" />
-          <h2 className="text-lg font-medium">No courses found</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {search || category
-              ? "Try adjusting your search or filters."
-              : "No published courses are available yet."}
-          </p>
-        </div>
+        <CatalogEmptyState search={search} category={category} />
       ) : (
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {courses.map((course) => (
