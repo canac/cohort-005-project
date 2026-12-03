@@ -25,8 +25,9 @@ DOM:
 
 ```bash
 agent-browser open http://localhost:5173/courses
-agent-browser find placeholder "Search courses..." fill "typescript"
-agent-browser find role button click --name "Search"
+agent-browser click 'input[name=q]'
+agent-browser keyboard type "typescript"
+agent-browser wait 500  # the catalogue searches 300ms after you stop typing
 
 # Did the search reach the URL?
 agent-browser get url
