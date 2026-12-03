@@ -32,8 +32,20 @@ _Avoid_: Place on a course, Access
 A Student who has lost their Enrollment on a course but still has progress on it.
 
 **Watched**:
-Seconds of video a Student has actually played in a course: the furthest point reached in each lesson, added up. Not lessons opened.
+Seconds of video a Student has actually played in a course: the furthest point reached in each lesson, never more than the lesson's length, added up. Not lessons opened.
 _Avoid_: Viewed, Progress
+
+**Completed Lesson**:
+A lesson a Student has marked as done.
+_Avoid_: Finished lesson, Watched lesson
+
+**Course Progress**:
+The share of a course's lessons that are Completed Lessons for a Student. Separate from Watched.
+_Avoid_: Completion, Watch progress
+
+**Pass Mark**:
+The score an Instructor sets for a quiz. An attempt that reaches it passes.
+_Avoid_: Passing grade, Threshold
 
 ### Discussions
 
