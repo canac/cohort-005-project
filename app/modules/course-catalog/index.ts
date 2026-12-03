@@ -1,6 +1,7 @@
 import { suggestOtherSearches as suggest } from "./lib/suggestions";
 import type { CatalogFilters } from "./lib/filters";
 
+export type { CatalogCategory } from "./lib/categories";
 export type { CatalogFilters } from "./lib/filters";
 export type { SearchSuggestion } from "./lib/suggestions";
 

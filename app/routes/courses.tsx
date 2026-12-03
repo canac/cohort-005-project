@@ -3,7 +3,6 @@ import type { Route } from "./+types/courses";
 import { db } from "~/db";
 import {
   courses as coursesTable,
-  categories as categoriesTable,
   modules,
   lessons,
   enrollments as enrollmentsTable,
@@ -48,10 +47,6 @@ function getLessonCountForCourse(courseId: number) {
     .get();
 
   return count?.count ?? 0;
-}
-
-function getAllCategories() {
-  return db.select().from(categoriesTable).orderBy(categoriesTable.name).all();
 }
 
 function getUserEnrolledCourses(userId: number) {
@@ -265,7 +260,7 @@ export async function loader({ request, url }: Route.LoaderArgs) {
     };
   });
 
-  const categories = getAllCategories();
+  const categories = courseCatalog.categories();
 
   return {
     courses: coursesWithLessonCount,

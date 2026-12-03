@@ -1,15 +1,14 @@
 import { useEffect, useRef } from "react";
 import { Form, useSubmit } from "react-router";
 import { Search } from "lucide-react";
+import type { CatalogCategory } from "~/modules/course-catalog";
 
 const TYPING_DEBOUNCE_MS = 300;
-
-type Category = { id: number; name: string; slug: string };
 
 type CourseSearchFormProps = {
   search: string | null;
   category: string | null;
-  categories: Category[];
+  categories: CatalogCategory[];
 };
 
 function useDebouncedSubmit() {

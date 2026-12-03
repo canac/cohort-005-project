@@ -1,4 +1,5 @@
 import { db } from "~/db";
+import { listCategories } from "./lib/categories";
 import { parseCatalogFilters } from "./lib/filters";
 import { findPublishedCourses, type Db } from "./lib/find-courses";
 
@@ -21,6 +22,10 @@ export function createCourseCatalog(database: Db) {
     search(params: URLSearchParams) {
       const filters = parseCatalogFilters(params);
       return { filters, courses: findPublishedCourses(database, filters) };
+    },
+    /** Every category a search can filter by, by name. */
+    categories() {
+      return listCategories(database);
     },
   };
 }

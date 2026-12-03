@@ -174,3 +174,15 @@ describe("filters", () => {
     });
   });
 });
+
+describe("categories", () => {
+  it("lists every category by name, with its slug", () => {
+    addCategory("Design", "design");
+    addCategory("Business", "business");
+    expect(catalog.categories()).toEqual([
+      { id: expect.any(Number), name: "Business", slug: "business" },
+      { id: expect.any(Number), name: "Design", slug: "design" },
+      { id: programmingId, name: "Programming", slug: "programming" },
+    ]);
+  });
+});
