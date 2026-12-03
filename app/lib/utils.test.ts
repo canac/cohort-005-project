@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { daysSince, formatRelativeTime } from "./utils";
+import { daysSince, formatRelativeTime, viewAllLabel } from "./utils";
 
 describe("formatRelativeTime", () => {
   beforeEach(() => {
@@ -42,5 +42,15 @@ describe("daysSince", () => {
 
   it("counts whole days", () => {
     expect(daysSince("2027-02-15T11:00:00Z")).toBe(3);
+  });
+});
+
+describe("viewAllLabel", () => {
+  it("puts the count in brackets after View all", () => {
+    expect(viewAllLabel(4)).toBe("View all (4)");
+  });
+
+  it("shows a zero count", () => {
+    expect(viewAllLabel(0)).toBe("View all (0)");
   });
 });

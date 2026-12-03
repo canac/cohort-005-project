@@ -74,3 +74,8 @@ export function formatDuration(
   }
   return `${mStr}m`;
 }
+
+/** The label on a link to a full list, with how many items it holds. */
+export function viewAllLabel(count: number): string {
+  return `View all (${count})`;
+}
