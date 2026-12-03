@@ -4,13 +4,15 @@ import {
   lessons,
   LessonProgressStatus,
   modules,
+  quizAttempts,
+  quizzes,
   videoWatchEvents,
 } from "~/db/schema";
 import { isEnrolled } from "~/lib/enrollments.server";
 import type { Queryable } from "./course-figures";
 
 export type WriteFailure =
-  "not-enrolled" | "unknown-lesson" | "negative-position";
+  "not-enrolled" | "unknown-lesson" | "unknown-quiz" | "negative-position";
 
 export type WriteResult<T> =
   { ok: true; value: T } | { ok: false; reason: WriteFailure };
@@ -24,6 +26,8 @@ export type LessonState = {
    * 0 for a lesson with no length.
    */
   shareWatched: number;
+  /** Highest-scoring attempt at the lesson's quiz, or null if none. */
+  bestAttempt: { score: number; passed: boolean } | null;
 };
 
 export type WatchEvent = { eventType: string; positionSeconds: number };
@@ -103,6 +107,21 @@ export function openLesson(
   return { ok: true, value: LessonProgressStatus.InProgress };
 }
 
+function getBestAttempt(db: Queryable, studentId: number, lessonId: number) {
+  return (
+    db
+      .select({ score: quizAttempts.score, passed: quizAttempts.passed })
+      .from(quizAttempts)
+      .innerJoin(quizzes, eq(quizAttempts.quizId, quizzes.id))
+      .where(
+        and(eq(quizAttempts.userId, studentId), eq(quizzes.lessonId, lessonId))
+      )
+      // An equal score can be stored as both pass and fail if the Pass Mark changed.
+      .orderBy(desc(quizAttempts.score), desc(quizAttempts.passed))
+      .get() ?? null
+  );
+}
+
 export function getLessonState(
   db: Queryable,
   studentId: number,
@@ -135,6 +154,7 @@ export function getLessonState(
     status: getStatus(db, studentId, lessonId),
     resumeSeconds: latest?.positionSeconds ?? 0,
     shareWatched: lengthSeconds > 0 ? Math.min(furthest / lengthSeconds, 1) : 0,
+    bestAttempt: getBestAttempt(db, studentId, lessonId),
   };
 }
 
