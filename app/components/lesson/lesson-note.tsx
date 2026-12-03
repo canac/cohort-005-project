@@ -82,7 +82,7 @@ function NoteFooter({
         </span>
       )}
       <span
-        className={`ml-auto text-xs ${draft.tooLong ? "text-red-600" : "text-muted-foreground"}`}
+        className={`ml-auto text-xs ${draft.tooLong ? "text-destructive" : "text-muted-foreground"}`}
       >
         {draft.length.toLocaleString("en")} / {draft.limit.toLocaleString("en")}
       </span>

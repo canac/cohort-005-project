@@ -34,7 +34,7 @@ describe("noteDraft", () => {
 
   it("ignores surrounding whitespace when checking the limit, like the server", () => {
     const draft = noteDraft(`  ${"a".repeat(MAX_NOTE_LENGTH)}  `);
-    expect(draft.length).toBe(MAX_NOTE_LENGTH + 4);
+    expect(draft.length).toBe(MAX_NOTE_LENGTH);
     expect(draft.tooLong).toBe(false);
     expect(draft.canSave).toBe(true);
   });

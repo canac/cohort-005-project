@@ -7,15 +7,20 @@ export type NoteDraft = {
   canSave: boolean;
 };
 
-// Mirrors the save-note schema, which trims before it checks the length, so
-// the button never offers a save the server will turn down.
-export function describeDraft(body: string): NoteDraft {
-  const trimmed = body.trim().length;
-  const tooLong = trimmed > MAX_NOTE_LENGTH;
+/**
+ * What the lesson note editor shows for the text being typed: the character
+ * count against the limit, and whether Save is on.
+ *
+ * It counts the trimmed text, like the save-note schema, so the count, the
+ * red colour and the Save button all agree with what the server accepts.
+ */
+export function noteDraft(body: string): NoteDraft {
+  const length = body.trim().length;
+  const tooLong = length > MAX_NOTE_LENGTH;
   return {
-    length: body.length,
+    length,
     limit: MAX_NOTE_LENGTH,
     tooLong,
-    canSave: trimmed > 0 && !tooLong,
+    canSave: length > 0 && !tooLong,
   };
 }
