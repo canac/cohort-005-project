@@ -2,6 +2,7 @@ import { Link } from "react-router";
 import type { Route } from "./+types/instructor.$courseId.students";
 import { getCurrentUserId } from "~/lib/session";
 import { UserRole } from "~/db/schema";
+import { isLapsed } from "~/lib/enrollments";
 import { Card, CardContent } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { AlertTriangle, ArrowLeft, Users, Award } from "lucide-react";
@@ -14,11 +15,10 @@ import {
   courses,
   enrollments,
   quizzes,
-  quizAttempts,
-  lessonProgress,
-  LessonProgressStatus,
+  purchases,
 } from "~/db/schema";
-import { eq, and, or, sql, desc } from "drizzle-orm";
+import { eq, and, inArray, max } from "drizzle-orm";
+import { courseProgress } from "~/modules/course-progress/index.server";
 
 function getUserById(id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
@@ -41,100 +41,39 @@ function getCourseEnrolledStudents(courseId: number) {
     .all();
 }
 
-function getQuizByLessonId(lessonId: number) {
-  return db.select().from(quizzes).where(eq(quizzes.lessonId, lessonId)).get();
-}
+// Students who lost their Enrollment keep their progress, so they still show
+// on the roster. They have no Enrollment, so their purchase date stands in.
+function getCourseLapsedStudents(courseId: number, enrolledUserIds: number[]) {
+  const withProgress = courseProgress
+    .getStudentIdsWithProgress(courseId)
+    .filter((userId) => !enrolledUserIds.includes(userId));
 
-function getBestAttempt(userId: number, quizId: number) {
+  if (withProgress.length === 0) return [];
+
   return db
-    .select()
-    .from(quizAttempts)
-    .where(
-      and(eq(quizAttempts.userId, userId), eq(quizAttempts.quizId, quizId))
-    )
-    .orderBy(desc(quizAttempts.score))
-    .limit(1)
-    .get();
-}
-
-function getCourseLessonIds(courseId: number): number[] {
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  if (courseModules.length === 0) return [];
-
-  const courseLessons = db
-    .select({ id: lessons.id })
-    .from(lessons)
-    .where(or(...courseModules.map((m) => eq(lessons.moduleId, m.id)))!)
-    .all();
-
-  return courseLessons.map((l) => l.id);
-}
-
-function calculateProgress(
-  userId: number,
-  courseId: number,
-  weightByDuration: boolean
-) {
-  const lessonIds = getCourseLessonIds(courseId);
-
-  if (lessonIds.length === 0) return 0;
-
-  if (weightByDuration) {
-    const courseLessons = db
-      .select({
-        id: lessons.id,
-        durationMinutes: lessons.durationMinutes,
-      })
-      .from(lessons)
-      .where(or(...lessonIds.map((id) => eq(lessons.id, id)))!)
-      .all();
-
-    const totalDuration = courseLessons.reduce(
-      (sum, l) => sum + (l.durationMinutes ?? 1),
-      0
-    );
-
-    if (totalDuration === 0) return 0;
-
-    const completed = db
-      .select()
-      .from(lessonProgress)
-      .where(
-        and(
-          eq(lessonProgress.userId, userId),
-          eq(lessonProgress.status, LessonProgressStatus.Completed),
-          or(...lessonIds.map((id) => eq(lessonProgress.lessonId, id)))!
-        )
-      )
-      .all();
-
-    const completedIds = new Set(completed.map((p) => p.lessonId));
-
-    const completedDuration = courseLessons
-      .filter((l) => completedIds.has(l.id))
-      .reduce((sum, l) => sum + (l.durationMinutes ?? 1), 0);
-
-    return Math.round((completedDuration / totalDuration) * 100);
-  }
-
-  const completedCount = db
-    .select({ count: sql<number>`count(*)` })
-    .from(lessonProgress)
+    .select({
+      userId: purchases.userId,
+      enrolledAt: max(purchases.createdAt),
+    })
+    .from(purchases)
     .where(
       and(
-        eq(lessonProgress.userId, userId),
-        eq(lessonProgress.status, LessonProgressStatus.Completed),
-        or(...lessonIds.map((id) => eq(lessonProgress.lessonId, id)))!
+        eq(purchases.courseId, courseId),
+        inArray(purchases.userId, withProgress)
       )
     )
-    .get();
+    .groupBy(purchases.userId)
+    .all()
+    .map((row) => ({
+      enrollmentId: null,
+      userId: row.userId,
+      enrolledAt: row.enrolledAt ?? "",
+      completedAt: null,
+    }));
+}
 
-  return Math.round(((completedCount?.count ?? 0) / lessonIds.length) * 100);
+function getQuizByLessonId(lessonId: number) {
+  return db.select().from(quizzes).where(eq(quizzes.lessonId, lessonId)).get();
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -183,7 +122,18 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   }
 
   // Get all enrolled students
-  const enrolledStudents = getCourseEnrolledStudents(courseId);
+  const enrolledStudents: {
+    enrollmentId: number | null;
+    userId: number;
+    enrolledAt: string;
+    completedAt: string | null;
+  }[] = getCourseEnrolledStudents(courseId);
+  enrolledStudents.push(
+    ...getCourseLapsedStudents(
+      courseId,
+      enrolledStudents.map((s) => s.userId)
+    )
+  );
 
   // Get all lessons with quizzes for this course
   const courseModules = db
@@ -225,11 +175,17 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   // Build student data with progress and quiz scores
   const students = enrolledStudents.map((enrollment) => {
     const studentUser = getUserById(enrollment.userId);
-    const progress = calculateProgress(enrollment.userId, courseId, false);
+    const { progress } = courseProgress.getCourseFigures(
+      enrollment.userId,
+      courseId
+    );
 
     // Get best quiz attempt for each quiz in this course
     const quizScores = lessonQuizzes.map((lq) => {
-      const bestAttempt = getBestAttempt(enrollment.userId, lq.quizId);
+      const bestAttempt = courseProgress.getBestAttempt(
+        enrollment.userId,
+        lq.lessonId
+      );
       return {
         quizId: lq.quizId,
         quizTitle: lq.quizTitle,
@@ -245,6 +201,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
       email: studentUser?.email ?? "",
       enrolledAt: enrollment.enrolledAt,
       completedAt: enrollment.completedAt,
+      lapsed: isLapsed(enrollment),
       progress,
       quizScores,
     };
@@ -405,7 +362,11 @@ export default function InstructorStudentRoster({
                           {progressBar(student.progress)}
                         </td>
                         <td className="px-4 py-3">
-                          {student.completedAt ? (
+                          {student.lapsed ? (
+                            <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-400">
+                              Lapsed
+                            </span>
+                          ) : student.completedAt ? (
                             <span className="inline-flex items-center rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-800 dark:bg-green-900/30 dark:text-green-400">
                               Completed
                             </span>

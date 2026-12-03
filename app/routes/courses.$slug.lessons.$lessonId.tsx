@@ -5,32 +5,44 @@ import type { Route } from "./+types/courses.$slug.lessons.$lessonId";
 import { getCurrentUserId } from "~/lib/session";
 import { getAccess, requireContentAccess } from "~/lib/access.server";
 import { renderComment } from "~/lib/comment-markdown.server";
+import { markdown, type Markdown } from "~/lib/text";
+import {
+  createComment,
+  deleteComment,
+  editComment,
+} from "~/lib/comments.server";
+import { defaultNotifications } from "~/lib/notifications.server";
+import { isBookmarked, toggleBookmark } from "~/lib/bookmarks.server";
+import { getNote, saveNote } from "~/lib/notes.server";
+import { MAX_NOTE_LENGTH } from "~/lib/notes";
 import {
   CommentThread,
   type RenderedComment,
 } from "~/components/comment-thread";
-import { MIN_COMMENT_LENGTH, MAX_COMMENT_LENGTH } from "~/lib/comments";
+import {
+  courseProgress,
+  type LessonStatus,
+  type QuizAnswers,
+  throwWriteFailure,
+} from "~/modules/course-progress/index.server";
 import { db } from "~/db";
 import {
   categories,
   comments,
   courses,
-  lessonProgress,
   lessons,
   modules,
   quizzes,
   quizQuestions,
   quizOptions,
-  quizAttempts,
-  quizAnswers,
   users,
-  videoWatchEvents,
   LessonProgressStatus,
   UserRole,
 } from "~/db/schema";
-import { and, asc, desc, eq, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, or } from "drizzle-orm";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
+import { Textarea } from "~/components/ui/textarea";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -39,8 +51,11 @@ import {
   ChevronRight,
   Circle,
   Clock,
+  Bookmark,
+  BookmarkCheck,
   Github,
   HelpCircle,
+  NotebookPen,
   MapPin,
   PlayCircle,
   ShieldAlert,
@@ -48,7 +63,7 @@ import {
   Trophy,
   RotateCcw,
 } from "lucide-react";
-import { cn, formatDuration } from "~/lib/utils";
+import { cn, formatDuration, formatRelativeTime } from "~/lib/utils";
 import { renderMarkdown } from "~/lib/markdown.server";
 import { YouTubePlayer } from "~/components/youtube-player";
 import { data, isRouteErrorResponse } from "react-router";
@@ -65,6 +80,24 @@ const markCompleteSchema = z.object({
   intent: z.literal("mark-complete"),
 });
 
+const submitQuizSchema = z.object({
+  quizId: z.coerce.number().int(),
+});
+
+const QUESTION_FIELD = /^question-(\d+)$/;
+
+function parseQuizAnswers(formData: FormData): QuizAnswers {
+  const answers: QuizAnswers = {};
+  for (const [key, value] of formData.entries()) {
+    const questionId = key.match(QUESTION_FIELD)?.[1];
+    if (questionId === undefined) continue;
+    const optionId = z.coerce.number().int().safeParse(value);
+    if (!optionId.success) throw data("Invalid answer", { status: 400 });
+    answers[Number(questionId)] = optionId.data;
+  }
+  return answers;
+}
+
 const createCommentSchema = z.object({
   intent: z.literal("create-comment"),
   body: z.string(),
@@ -75,6 +108,17 @@ const editCommentSchema = z.object({
   intent: z.literal("edit-comment"),
   commentId: z.coerce.number().int(),
   body: z.string(),
+});
+
+const saveNoteSchema = z.object({
+  body: z
+    .string()
+    .trim()
+    .min(1, "Write something before saving your note.")
+    .max(
+      MAX_NOTE_LENGTH,
+      `Your note is over ${MAX_NOTE_LENGTH.toLocaleString("en")} characters, so it was not saved.`
+    ),
 });
 
 const deleteCommentSchema = z.object({
@@ -92,7 +136,7 @@ type CommentAuthor = {
 
 type ThreadComment = {
   id: number;
-  body: string;
+  body: Markdown;
   createdAt: string;
   editedAt: string | null;
   deleted: boolean;
@@ -169,143 +213,20 @@ function getModuleById(id: number) {
   return db.select().from(modules).where(eq(modules.id, id)).get();
 }
 
+/**
+ * Throws 404 unless the lesson is in the course, so content access to one
+ * course can't reach a lesson in another by posting its id to this route.
+ */
+function requireLessonInCourse(lessonId: number, courseId: number) {
+  const lesson = getLessonById(lessonId);
+  const mod = lesson ? getModuleById(lesson.moduleId) : undefined;
+  if (!mod || mod.courseId !== courseId) {
+    throw data("Lesson not found in this course", { status: 404 });
+  }
+}
+
 function getUserById(id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
-}
-
-function getLessonProgress(userId: number, lessonId: number) {
-  return db
-    .select()
-    .from(lessonProgress)
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        eq(lessonProgress.lessonId, lessonId)
-      )
-    )
-    .get();
-}
-
-function getLessonProgressForCourse(userId: number, courseId: number) {
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  if (courseModules.length === 0) return [];
-
-  const courseLessons = db
-    .select({ id: lessons.id })
-    .from(lessons)
-    .where(or(...courseModules.map((m) => eq(lessons.moduleId, m.id)))!)
-    .all();
-
-  if (courseLessons.length === 0) return [];
-
-  return db
-    .select()
-    .from(lessonProgress)
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        or(...courseLessons.map((l) => eq(lessonProgress.lessonId, l.id)))!
-      )
-    )
-    .all();
-}
-
-function markLessonComplete(userId: number, lessonId: number) {
-  const existing = getLessonProgress(userId, lessonId);
-
-  if (existing) {
-    return db
-      .update(lessonProgress)
-      .set({
-        status: LessonProgressStatus.Completed,
-        completedAt: new Date().toISOString(),
-      })
-      .where(eq(lessonProgress.id, existing.id))
-      .returning()
-      .get();
-  }
-
-  return db
-    .insert(lessonProgress)
-    .values({
-      userId,
-      lessonId,
-      status: LessonProgressStatus.Completed,
-      completedAt: new Date().toISOString(),
-    })
-    .returning()
-    .get();
-}
-
-function markLessonInProgress(userId: number, lessonId: number) {
-  const existing = getLessonProgress(userId, lessonId);
-
-  if (existing) {
-    if (existing.status === LessonProgressStatus.Completed) {
-      return existing;
-    }
-    return db
-      .update(lessonProgress)
-      .set({ status: LessonProgressStatus.InProgress })
-      .where(eq(lessonProgress.id, existing.id))
-      .returning()
-      .get();
-  }
-
-  return db
-    .insert(lessonProgress)
-    .values({
-      userId,
-      lessonId,
-      status: LessonProgressStatus.InProgress,
-    })
-    .returning()
-    .get();
-}
-
-function getLastWatchPosition(userId: number, lessonId: number) {
-  const lastEvent = db
-    .select()
-    .from(videoWatchEvents)
-    .where(
-      and(
-        eq(videoWatchEvents.userId, userId),
-        eq(videoWatchEvents.lessonId, lessonId)
-      )
-    )
-    .orderBy(desc(videoWatchEvents.createdAt))
-    .limit(1)
-    .get();
-
-  return lastEvent?.positionSeconds ?? 0;
-}
-
-function calculateWatchProgress(
-  userId: number,
-  lessonId: number,
-  videoDurationSeconds: number
-) {
-  if (videoDurationSeconds <= 0) return 0;
-
-  const result = db
-    .select({ maxPos: sql<number>`max(${videoWatchEvents.positionSeconds})` })
-    .from(videoWatchEvents)
-    .where(
-      and(
-        eq(videoWatchEvents.userId, userId),
-        eq(videoWatchEvents.lessonId, lessonId)
-      )
-    )
-    .get();
-
-  const maxPosition = result?.maxPos ?? 0;
-
-  return Math.min(Math.round((maxPosition / videoDurationSeconds) * 100), 100);
 }
 
 function getCourseForLesson(lessonId: number) {
@@ -325,19 +246,6 @@ function getCourseForLesson(lessonId: number) {
 
 function getCommentById(commentId: number) {
   return db.select().from(comments).where(eq(comments.id, commentId)).get();
-}
-
-function assertValidBody(body: string) {
-  const trimmed = body.trim();
-  if (trimmed.length < MIN_COMMENT_LENGTH) {
-    throw new Error("Comment cannot be empty");
-  }
-  if (trimmed.length > MAX_COMMENT_LENGTH) {
-    throw new Error(
-      `Comment must be ${MAX_COMMENT_LENGTH} characters or fewer`
-    );
-  }
-  return trimmed;
 }
 
 function getLessonThread(lessonId: number): ThreadComment[] {
@@ -367,7 +275,7 @@ function getLessonThread(lessonId: number): ThreadComment[] {
     const deleted = row.deletedAt !== null;
     return {
       id: row.id,
-      body: deleted ? "" : row.body,
+      body: deleted ? markdown("") : row.body,
       createdAt: row.createdAt,
       editedAt: deleted ? null : row.editedAt,
       deleted,
@@ -401,81 +309,6 @@ function getLessonThread(lessonId: number): ThreadComment[] {
   return topLevel.filter((c) => !c.deleted || c.replies.length > 0);
 }
 
-function createComment(
-  userId: number,
-  lessonId: number,
-  parentId: number | null,
-  body: string
-) {
-  const trimmed = assertValidBody(body);
-
-  const course = getCourseForLesson(lessonId);
-  if (!course) {
-    throw new Error("Lesson not found");
-  }
-
-  if (parentId !== null) {
-    const parent = getCommentById(parentId);
-    if (!parent) {
-      throw new Error("Parent comment not found");
-    }
-    if (parent.lessonId !== lessonId) {
-      throw new Error("Parent comment belongs to a different lesson");
-    }
-    if (parent.parentId !== null) {
-      throw new Error("Replies can only be one level deep");
-    }
-  }
-
-  return db
-    .insert(comments)
-    .values({ userId, lessonId, parentId, body: trimmed })
-    .returning()
-    .get();
-}
-
-function updateComment(commentId: number, userId: number, body: string) {
-  const trimmed = assertValidBody(body);
-
-  const existing = getCommentById(commentId);
-  if (!existing) {
-    throw new Error("Comment not found");
-  }
-  if (existing.deletedAt !== null) {
-    throw new Error("Comment has been deleted");
-  }
-  if (existing.userId !== userId) {
-    throw new Error("You can only edit your own comments");
-  }
-
-  return db
-    .update(comments)
-    .set({ body: trimmed, editedAt: new Date().toISOString() })
-    .where(eq(comments.id, commentId))
-    .returning()
-    .get();
-}
-
-function deleteComment(commentId: number, userId: number, isStaff: boolean) {
-  const existing = getCommentById(commentId);
-  if (!existing) {
-    throw new Error("Comment not found");
-  }
-  if (existing.userId !== userId && !isStaff) {
-    throw new Error("You can only delete your own comments");
-  }
-  if (existing.deletedAt !== null) {
-    return existing;
-  }
-
-  return db
-    .update(comments)
-    .set({ deletedAt: new Date().toISOString() })
-    .where(eq(comments.id, commentId))
-    .returning()
-    .get();
-}
-
 function getQuizByLessonId(lessonId: number) {
   return db.select().from(quizzes).where(eq(quizzes.lessonId, lessonId)).get();
 }
@@ -503,138 +336,12 @@ function getQuizWithQuestions(quizId: number) {
   return { ...quiz, questions: questionsWithOptions };
 }
 
-function getBestAttempt(userId: number, quizId: number) {
-  return db
-    .select()
-    .from(quizAttempts)
-    .where(
-      and(eq(quizAttempts.userId, userId), eq(quizAttempts.quizId, quizId))
-    )
-    .orderBy(desc(quizAttempts.score))
-    .limit(1)
-    .get();
-}
-
-function calculateGrade(score: any): any {
-  try {
-    if (score >= 0.9) return "A";
-    if (score >= 0.8) return "B";
-    if (score >= 0.7) return "C";
-    if (score >= 0.6) return "D";
-    return "F";
-  } catch (e) {
-    console.log(e);
-    return "F";
-  }
-}
-
-function computeResult(userId: any, quizId: any, selectedAnswers: any): any {
-  try {
-    const quiz = db.select().from(quizzes).where(eq(quizzes.id, quizId)).get();
-    if (!quiz) {
-      console.log("quiz not found");
-      return null;
-    }
-
-    const questions = db
-      .select()
-      .from(quizQuestions)
-      .where(eq(quizQuestions.quizId, quizId))
-      .orderBy(quizQuestions.position)
-      .all();
-
-    let correct = 0;
-    let total = questions.length;
-    const questionResults: any[] = [];
-
-    for (let i = 0; i < questions.length; i++) {
-      const q = questions[i];
-      const selected = selectedAnswers[q.id];
-
-      if (!selected) {
-        questionResults.push({
-          questionId: q.id,
-          correct: false,
-          selectedOptionId: null,
-          correctOptionId: null,
-        });
-        continue;
-      }
-
-      let correctOptionId = null;
-      if (q.questionType === "multiple_choice") {
-        const opts = db
-          .select()
-          .from(quizOptions)
-          .where(eq(quizOptions.questionId, q.id))
-          .all();
-        const correctOpt = opts.find((o) => o.isCorrect === true);
-        correctOptionId = correctOpt ? correctOpt.id : null;
-      } else if (q.questionType === "true_false") {
-        const correctOpt = db
-          .select()
-          .from(quizOptions)
-          .where(
-            and(
-              eq(quizOptions.questionId, q.id),
-              eq(quizOptions.isCorrect, true)
-            )
-          )
-          .get();
-        correctOptionId = correctOpt ? correctOpt.id : null;
-      }
-
-      const isCorrect = selected === correctOptionId;
-      if (isCorrect) correct++;
-
-      questionResults.push({
-        questionId: q.id,
-        correct: isCorrect,
-        selectedOptionId: selected,
-        correctOptionId,
-      });
-    }
-
-    const scoreValue = total > 0 ? correct / total : 0;
-    const passed = scoreValue > 0.7;
-    const grade = calculateGrade(scoreValue);
-
-    const attempt = db
-      .insert(quizAttempts)
-      .values({
-        userId,
-        quizId,
-        score: scoreValue,
-        passed,
-      })
-      .returning()
-      .get();
-
-    for (const result of questionResults) {
-      if (result.selectedOptionId !== null) {
-        db.insert(quizAnswers)
-          .values({
-            attemptId: attempt.id,
-            questionId: result.questionId,
-            selectedOptionId: result.selectedOptionId,
-          })
-          .run();
-      }
-    }
-
-    return {
-      attemptId: attempt.id,
-      score: scoreValue,
-      passed,
-      grade,
-      totalCorrect: correct,
-      totalQuestions: total,
-      questionResults,
-    };
-  } catch (e) {
-    console.log(e);
-    return null;
-  }
+function calculateGrade(score: number) {
+  if (score >= 0.9) return "A";
+  if (score >= 0.8) return "B";
+  if (score >= 0.7) return "C";
+  if (score >= 0.6) return "D";
+  return "F";
 }
 
 /**
@@ -724,39 +431,26 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   const access = await getAccess(request, course.id);
   const currentUserId = access.userId;
   const enrolled = access.enrolled;
-  let lessonStatus: string | null = null;
+  let lessonStatus: LessonProgressStatus | null = null;
   let lastWatchPosition = 0;
   let watchProgress = 0;
-  let lessonProgressMap: Record<number, string> = {};
+  let lessonStatuses: Record<number, LessonStatus> = {};
+  let bestAttempt: { score: number; passed: boolean } | null = null;
 
-  if (currentUserId) {
-    if (enrolled) {
-      // Mark lesson as in-progress when viewed
-      markLessonInProgress(currentUserId, lessonId);
-      const progress = getLessonProgress(currentUserId, lessonId);
-      lessonStatus = progress?.status ?? null;
+  if (currentUserId && enrolled) {
+    courseProgress.openLesson(currentUserId, lessonId, new Date());
+    const state = courseProgress.getLessonState(currentUserId, lessonId);
+    lessonStatus = state.status;
+    bestAttempt = state.bestAttempt;
+    lessonStatuses = courseProgress.getCourseFigures(
+      currentUserId,
+      course.id
+    ).lessonStatuses;
 
-      // Get progress for all lessons in course (for curriculum sidebar)
-      const progressRecords = getLessonProgressForCourse(
-        currentUserId,
-        course.id
-      );
-      for (const record of progressRecords) {
-        lessonProgressMap[record.lessonId] = record.status;
-      }
-
-      // Get video watch state for resume and progress display
-      if (lesson.videoUrl) {
-        lastWatchPosition = getLastWatchPosition(currentUserId, lessonId);
-        const videoDurationSeconds = (lesson.durationMinutes ?? 0) * 60;
-        if (videoDurationSeconds > 0) {
-          watchProgress = calculateWatchProgress(
-            currentUserId,
-            lessonId,
-            videoDurationSeconds
-          );
-        }
-      }
+    if (lesson.videoUrl) {
+      lastWatchPosition = state.resumeSeconds;
+      // The player takes a 0-100 percent.
+      watchProgress = Math.round(state.shareWatched * 100);
     }
   }
 
@@ -771,6 +465,17 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   const comments = canViewContent
     ? await renderThread(getLessonThread(lessonId))
     : [];
+
+  // The Student's own Bookmark and Note on this lesson, behind the same
+  // content-access bar as the discussion. A signed-out visitor gets neither.
+  const bookmarked =
+    canViewContent && currentUserId
+      ? isBookmarked(db, currentUserId, lessonId)
+      : false;
+  const note =
+    canViewContent && currentUserId
+      ? getNote(db, currentUserId, lessonId)
+      : undefined;
 
   // Render lesson content from Markdown to HTML server-side
   const contentHtml = lesson.content
@@ -798,7 +503,6 @@ export async function loader({ params, request }: Route.LoaderArgs) {
       options: Array<{ id: number; optionText: string }>;
     }>;
   } | null = null;
-  let bestAttempt: { score: number; passed: boolean } | null = null;
 
   if (quizRecord) {
     const quizData = getQuizWithQuestions(quizRecord.id);
@@ -819,13 +523,6 @@ export async function loader({ params, request }: Route.LoaderArgs) {
           })),
         })),
       };
-    }
-
-    if (currentUserId) {
-      const best = getBestAttempt(currentUserId, quizRecord.id);
-      if (best) {
-        bestAttempt = { score: best.score, passed: best.passed };
-      }
     }
   }
 
@@ -858,7 +555,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     bestAttempt,
     lastWatchPosition,
     watchProgress,
-    lessonProgressMap,
+    lessonStatuses,
     pppBlocked,
     pppBlockedCountry,
     pppPurchaseCountry,
@@ -866,6 +563,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     canViewContent,
     canModerate: access.isStaff,
     instructorName: instructor?.name ?? "your instructor",
+    bookmarked,
+    note: note ? { body: note.body, updatedAt: note.updatedAt } : null,
   };
 }
 
@@ -900,12 +599,16 @@ export async function action({ params, request }: Route.ActionArgs) {
         if (!parsed.success) {
           return { ok: false, error: "Enter a comment before posting." };
         }
-        createComment(
+        const created = await createComment(
+          db,
           currentUserId,
           lessonId,
           parsed.data.parentId ?? null,
-          parsed.data.body
+          parsed.data.body,
+          new Date(),
+          await defaultNotifications()
         );
+        if (!created.ok) return created;
         return { ok: true };
       }
 
@@ -920,7 +623,14 @@ export async function action({ params, request }: Route.ActionArgs) {
         if (!existing || existing.lessonId !== lessonId) {
           throw data("Comment not found", { status: 404 });
         }
-        updateComment(parsed.data.commentId, currentUserId, parsed.data.body);
+        const edited = editComment(
+          db,
+          parsed.data.commentId,
+          currentUserId,
+          parsed.data.body,
+          new Date()
+        );
+        if (!edited.ok) return edited;
         return { ok: true };
       }
 
@@ -932,7 +642,15 @@ export async function action({ params, request }: Route.ActionArgs) {
       if (!existing || existing.lessonId !== lessonId) {
         throw data("Comment not found", { status: 404 });
       }
-      deleteComment(parsed.data.commentId, currentUserId, access.isStaff);
+      const deleted = await deleteComment(
+        db,
+        parsed.data.commentId,
+        currentUserId,
+        access.isStaff,
+        new Date(),
+        await defaultNotifications()
+      );
+      if (!deleted.ok) return deleted;
       return { ok: true };
     } catch (error) {
       // Service validation failures are user-correctable; anything thrown as a
@@ -944,35 +662,71 @@ export async function action({ params, request }: Route.ActionArgs) {
     }
   }
 
+  // Bookmark and Note intents re-check access here, like the comment intents
+  // above — loader guards don't protect actions.
+  if (intent === "toggle-bookmark" || intent === "save-note") {
+    await requireContentAccess(request, course.id);
+    requireLessonInCourse(lessonId, course.id);
+
+    if (intent === "toggle-bookmark") {
+      const bookmarked = toggleBookmark(
+        db,
+        currentUserId,
+        lessonId,
+        new Date()
+      );
+      return { ok: true, bookmarked };
+    }
+
+    const parsed = parseFormData(formData, saveNoteSchema);
+    if (!parsed.success) {
+      return { ok: false, error: parsed.errors.body };
+    }
+    const saved = saveNote(
+      db,
+      currentUserId,
+      lessonId,
+      parsed.data.body,
+      new Date()
+    );
+    if (!saved.ok) return saved;
+    return { ok: true };
+  }
+
   if (intent === "mark-complete") {
-    markLessonComplete(currentUserId, lessonId);
+    requireLessonInCourse(lessonId, course.id);
+    const completed = courseProgress.completeLesson(
+      currentUserId,
+      lessonId,
+      new Date()
+    );
+    if (!completed.ok) throwWriteFailure(completed.reason);
     return { success: true };
   }
 
   if (intent === "submit-quiz") {
-    const quizId = Number(formData.get("quizId"));
-    if (isNaN(quizId)) {
-      throw data("Invalid quiz ID", { status: 400 });
-    }
+    const parsed = parseFormData(formData, submitQuizSchema);
+    if (!parsed.success) throw data("Invalid quiz ID", { status: 400 });
 
-    // Collect answers: form fields named "question-{questionId}" with value = optionId
-    const selectedAnswers: Record<number, number> = {};
-    for (const [key, value] of formData.entries()) {
-      if (key.startsWith("question-")) {
-        const questionId = Number(key.replace("question-", ""));
-        const optionId = Number(value);
-        if (!isNaN(questionId) && !isNaN(optionId)) {
-          selectedAnswers[questionId] = optionId;
-        }
-      }
-    }
+    const submitted = courseProgress.submitQuiz(
+      currentUserId,
+      parsed.data.quizId,
+      parseQuizAnswers(formData),
+      new Date()
+    );
+    if (!submitted.ok) throwWriteFailure(submitted.reason);
 
-    const result = computeResult(currentUserId, quizId, selectedAnswers);
-    if (!result) {
-      throw data("Failed to score quiz", { status: 500 });
-    }
-
-    return { quizResult: result };
+    const { score, passed, questions } = submitted.value;
+    return {
+      quizResult: {
+        score,
+        passed,
+        grade: calculateGrade(score),
+        totalCorrect: questions.filter((question) => question.correct).length,
+        totalQuestions: questions.length,
+        questionResults: questions,
+      },
+    };
   }
 
   throw data("Invalid action", { status: 400 });
@@ -1022,7 +776,7 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
     bestAttempt,
     lastWatchPosition,
     watchProgress,
-    lessonProgressMap,
+    lessonStatuses,
     pppBlocked,
     pppBlockedCountry,
     pppPurchaseCountry,
@@ -1030,6 +784,8 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
     canViewContent,
     canModerate,
     instructorName,
+    bookmarked,
+    note,
   } = loaderData;
   const [autoplay, toggleAutoplay] = useAutoplay();
   const fetcher = useFetcher({ key: `mark-complete-${lesson.id}` });
@@ -1100,7 +856,7 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
         course={course}
         curriculum={curriculum}
         currentLessonId={lesson.id}
-        lessonProgressMap={lessonProgressMap}
+        lessonStatuses={lessonStatuses}
         enrolled={enrolled}
       />
 
@@ -1130,7 +886,12 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
 
         <div className="mx-auto max-w-4xl">
           {/* Lesson Title */}
-          <h1 className="mb-2 text-3xl font-bold">{lesson.title}</h1>
+          <div className="mb-2 flex items-start justify-between gap-3">
+            <h1 className="text-3xl font-bold">{lesson.title}</h1>
+            {canViewContent && currentUserId && (
+              <BookmarkToggle bookmarked={bookmarked} />
+            )}
+          </div>
           <div className="mb-6 flex items-center gap-3">
             {lesson.durationMinutes && (
               <div className="flex items-center gap-1 text-sm text-muted-foreground">
@@ -1166,6 +927,9 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
               onToggleAutoplay={toggleAutoplay}
             />
           )}
+
+          {/* Note — under the video, so the Student can write while they watch */}
+          {canViewContent && currentUserId && <LessonNote note={note} />}
 
           {/* Lesson Content */}
           {contentHtml && (
@@ -1304,11 +1068,76 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
   );
 }
 
+function BookmarkToggle({ bookmarked }: { bookmarked: boolean }) {
+  const fetcher = useFetcher<{ ok: boolean }>();
+  const isSaving = fetcher.state !== "idle";
+
+  return (
+    <fetcher.Form method="post">
+      <input type="hidden" name="intent" value="toggle-bookmark" />
+      <Button type="submit" variant="outline" size="sm" disabled={isSaving}>
+        {bookmarked ? (
+          <BookmarkCheck className="mr-1.5 size-4" />
+        ) : (
+          <Bookmark className="mr-1.5 size-4" />
+        )}
+        {bookmarked ? "Bookmarked" : "Bookmark"}
+      </Button>
+    </fetcher.Form>
+  );
+}
+
+function LessonNote({
+  note,
+}: {
+  note: Route.ComponentProps["loaderData"]["note"];
+}) {
+  const fetcher = useFetcher<{ ok: boolean; error?: string }>();
+  const isSaving = fetcher.state !== "idle";
+  const error = fetcher.data?.error;
+
+  return (
+    <Card className="mb-8">
+      <CardContent className="space-y-3 pt-6">
+        <div className="flex items-center gap-2">
+          <NotebookPen className="size-4 text-muted-foreground" />
+          <h2 className="font-semibold">Your notes</h2>
+        </div>
+
+        <fetcher.Form method="post" className="space-y-3">
+          <input type="hidden" name="intent" value="save-note" />
+          <Textarea
+            name="body"
+            rows={6}
+            defaultValue={note?.body ?? ""}
+            placeholder="Only you can read this."
+            className="resize-y"
+          />
+          <div className="flex items-center gap-3">
+            <Button type="submit" size="sm" disabled={isSaving}>
+              {isSaving ? "Saving..." : "Save"}
+            </Button>
+            {error && <span className="text-sm text-red-600">{error}</span>}
+            {!error && note && (
+              <span
+                suppressHydrationWarning
+                className="text-xs text-muted-foreground"
+              >
+                Last edited {formatRelativeTime(note.updatedAt)}
+              </span>
+            )}
+          </div>
+        </fetcher.Form>
+      </CardContent>
+    </Card>
+  );
+}
+
 function CurriculumSidebar({
   course,
   curriculum,
   currentLessonId,
-  lessonProgressMap,
+  lessonStatuses,
   enrolled,
 }: {
   course: { id: number; title: string; slug: string };
@@ -1318,7 +1147,7 @@ function CurriculumSidebar({
     lessons: Array<{ id: number; title: string }>;
   }>;
   currentLessonId: number;
-  lessonProgressMap: Record<number, string>;
+  lessonStatuses: Record<number, string>;
   enrolled: boolean;
 }) {
   // Find which module the current lesson belongs to
@@ -1380,7 +1209,7 @@ function CurriculumSidebar({
                   <ul className="ml-4 space-y-0.5 py-1">
                     {mod.lessons.map((l) => {
                       const isCurrent = l.id === currentLessonId;
-                      const status = lessonProgressMap[l.id];
+                      const status = lessonStatuses[l.id];
                       const isCompleted =
                         status === LessonProgressStatus.Completed;
                       const isInProgress =
@@ -1445,7 +1274,6 @@ function QuizSection({
   };
   bestAttempt: { score: number; passed: boolean } | null;
   quizResult: {
-    attemptId: number;
     score: number;
     passed: boolean;
     grade: string;
