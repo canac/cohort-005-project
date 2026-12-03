@@ -19,12 +19,16 @@ import {
   CommentThread,
   type RenderedComment,
 } from "~/components/comment-thread";
+import {
+  courseProgress,
+  type LessonStatus,
+  type WriteFailure,
+} from "~/modules/course-progress/index.server";
 import { db } from "~/db";
 import {
   categories,
   comments,
   courses,
-  lessonProgress,
   lessons,
   modules,
   quizzes,
@@ -33,11 +37,10 @@ import {
   quizAttempts,
   quizAnswers,
   users,
-  videoWatchEvents,
   LessonProgressStatus,
   UserRole,
 } from "~/db/schema";
-import { and, asc, desc, eq, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, or } from "drizzle-orm";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
 import { Textarea } from "~/components/ui/textarea";
@@ -209,139 +212,15 @@ function getUserById(id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
 }
 
-function getLessonProgress(userId: number, lessonId: number) {
-  return db
-    .select()
-    .from(lessonProgress)
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        eq(lessonProgress.lessonId, lessonId)
-      )
-    )
-    .get();
-}
-
-function getLessonProgressForCourse(userId: number, courseId: number) {
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  if (courseModules.length === 0) return [];
-
-  const courseLessons = db
-    .select({ id: lessons.id })
-    .from(lessons)
-    .where(or(...courseModules.map((m) => eq(lessons.moduleId, m.id)))!)
-    .all();
-
-  if (courseLessons.length === 0) return [];
-
-  return db
-    .select()
-    .from(lessonProgress)
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        or(...courseLessons.map((l) => eq(lessonProgress.lessonId, l.id)))!
-      )
-    )
-    .all();
-}
-
-function markLessonComplete(userId: number, lessonId: number) {
-  const existing = getLessonProgress(userId, lessonId);
-
-  if (existing) {
-    return db
-      .update(lessonProgress)
-      .set({
-        status: LessonProgressStatus.Completed,
-        completedAt: new Date().toISOString(),
-      })
-      .where(eq(lessonProgress.id, existing.id))
-      .returning()
-      .get();
+function throwWriteFailure(reason: WriteFailure): never {
+  switch (reason) {
+    case "not-enrolled":
+      throw data("Enroll in this course to record progress", { status: 403 });
+    case "unknown-lesson":
+      throw data("Lesson not found", { status: 404 });
+    case "negative-position":
+      throw data("Invalid watch position", { status: 400 });
   }
-
-  return db
-    .insert(lessonProgress)
-    .values({
-      userId,
-      lessonId,
-      status: LessonProgressStatus.Completed,
-      completedAt: new Date().toISOString(),
-    })
-    .returning()
-    .get();
-}
-
-function markLessonInProgress(userId: number, lessonId: number) {
-  const existing = getLessonProgress(userId, lessonId);
-
-  if (existing) {
-    if (existing.status === LessonProgressStatus.Completed) {
-      return existing;
-    }
-    return db
-      .update(lessonProgress)
-      .set({ status: LessonProgressStatus.InProgress })
-      .where(eq(lessonProgress.id, existing.id))
-      .returning()
-      .get();
-  }
-
-  return db
-    .insert(lessonProgress)
-    .values({
-      userId,
-      lessonId,
-      status: LessonProgressStatus.InProgress,
-    })
-    .returning()
-    .get();
-}
-
-function getLastWatchPosition(userId: number, lessonId: number) {
-  const lastEvent = db
-    .select()
-    .from(videoWatchEvents)
-    .where(
-      and(
-        eq(videoWatchEvents.userId, userId),
-        eq(videoWatchEvents.lessonId, lessonId)
-      )
-    )
-    .orderBy(desc(videoWatchEvents.createdAt))
-    .limit(1)
-    .get();
-
-  return lastEvent?.positionSeconds ?? 0;
-}
-
-function calculateWatchProgress(
-  userId: number,
-  lessonId: number,
-  videoDurationSeconds: number
-) {
-  if (videoDurationSeconds <= 0) return 0;
-
-  const result = db
-    .select({ maxPos: sql<number>`max(${videoWatchEvents.positionSeconds})` })
-    .from(videoWatchEvents)
-    .where(
-      and(
-        eq(videoWatchEvents.userId, userId),
-        eq(videoWatchEvents.lessonId, lessonId)
-      )
-    )
-    .get();
-
-  const maxPosition = result?.maxPos ?? 0;
-
-  return Math.min(Math.round((maxPosition / videoDurationSeconds) * 100), 100);
 }
 
 function getCourseForLesson(lessonId: number) {
@@ -672,39 +551,24 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   const access = await getAccess(request, course.id);
   const currentUserId = access.userId;
   const enrolled = access.enrolled;
-  let lessonStatus: string | null = null;
+  let lessonStatus: LessonProgressStatus | null = null;
   let lastWatchPosition = 0;
   let watchProgress = 0;
-  let lessonProgressMap: Record<number, string> = {};
+  let lessonProgressMap: Record<number, LessonStatus> = {};
 
-  if (currentUserId) {
-    if (enrolled) {
-      // Mark lesson as in-progress when viewed
-      markLessonInProgress(currentUserId, lessonId);
-      const progress = getLessonProgress(currentUserId, lessonId);
-      lessonStatus = progress?.status ?? null;
+  if (currentUserId && enrolled) {
+    courseProgress.openLesson(currentUserId, lessonId, new Date());
+    const state = courseProgress.getLessonState(currentUserId, lessonId);
+    lessonStatus = state.status;
+    lessonProgressMap = courseProgress.getCourseFigures(
+      currentUserId,
+      course.id
+    ).lessonStatuses;
 
-      // Get progress for all lessons in course (for curriculum sidebar)
-      const progressRecords = getLessonProgressForCourse(
-        currentUserId,
-        course.id
-      );
-      for (const record of progressRecords) {
-        lessonProgressMap[record.lessonId] = record.status;
-      }
-
-      // Get video watch state for resume and progress display
-      if (lesson.videoUrl) {
-        lastWatchPosition = getLastWatchPosition(currentUserId, lessonId);
-        const videoDurationSeconds = (lesson.durationMinutes ?? 0) * 60;
-        if (videoDurationSeconds > 0) {
-          watchProgress = calculateWatchProgress(
-            currentUserId,
-            lessonId,
-            videoDurationSeconds
-          );
-        }
-      }
+    if (lesson.videoUrl) {
+      lastWatchPosition = state.resumeSeconds;
+      // The player takes a 0-100 percent.
+      watchProgress = Math.round(state.shareWatched * 100);
     }
   }
 
@@ -951,7 +815,13 @@ export async function action({ params, request }: Route.ActionArgs) {
   }
 
   if (intent === "mark-complete") {
-    markLessonComplete(currentUserId, lessonId);
+    requireLessonInCourse(lessonId, course.id);
+    const completed = courseProgress.completeLesson(
+      currentUserId,
+      lessonId,
+      new Date()
+    );
+    if (!completed.ok) throwWriteFailure(completed.reason);
     return { success: true };
   }
 

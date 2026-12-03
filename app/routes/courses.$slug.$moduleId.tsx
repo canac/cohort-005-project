@@ -1,12 +1,15 @@
 import { Link } from "react-router";
 import type { Route } from "./+types/courses.$slug.$moduleId";
 import { getCurrentUserId } from "~/lib/session";
+import {
+  courseProgress,
+  type LessonStatus,
+} from "~/modules/course-progress/index.server";
 import { db } from "~/db";
 import {
   categories,
   courses,
   enrollments,
-  lessonProgress,
   lessons,
   modules,
   users,
@@ -123,35 +126,6 @@ function isUserEnrolled(userId: number, courseId: number) {
   return !!existing;
 }
 
-function getLessonProgressForCourse(userId: number, courseId: number) {
-  const courseModules = db
-    .select({ id: modules.id })
-    .from(modules)
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  if (courseModules.length === 0) return [];
-
-  const courseLessons = db
-    .select({ id: lessons.id })
-    .from(lessons)
-    .where(or(...courseModules.map((m) => eq(lessons.moduleId, m.id)))!)
-    .all();
-
-  if (courseLessons.length === 0) return [];
-
-  return db
-    .select()
-    .from(lessonProgress)
-    .where(
-      and(
-        eq(lessonProgress.userId, userId),
-        or(...courseLessons.map((l) => eq(lessonProgress.lessonId, l.id)))!
-      )
-    )
-    .all();
-}
-
 export function meta({ loaderData }: Route.MetaArgs) {
   const moduleTitle = loaderData?.module?.title ?? "Module";
   const courseTitle = loaderData?.course?.title ?? "Course";
@@ -189,19 +163,16 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   const currentUserId = await getCurrentUserId(request);
 
   let enrolled = false;
-  let lessonProgressMap: Record<number, string> = {};
+  let lessonProgressMap: Record<number, LessonStatus> = {};
 
   if (currentUserId) {
     enrolled = isUserEnrolled(currentUserId, course.id);
 
     if (enrolled) {
-      const progressRecords = getLessonProgressForCourse(
+      lessonProgressMap = courseProgress.getCourseFigures(
         currentUserId,
         course.id
-      );
-      for (const record of progressRecords) {
-        lessonProgressMap[record.lessonId] = record.status;
-      }
+      ).lessonStatuses;
     }
   }
 
